@@ -93,7 +93,10 @@ struct CUevent_st { void *e; };
    (registry v2): q = 64-bit (pointer or integer), v<N>a<A> = N raw bytes by value, s<N> = N-byte scalar; hidden ntid,
    dyn (__local block of the launch's sharedMemBytes), abort (device trap/printf buffer, checked at synchronisation);
    nontid = no hidden _ntid_x parameter (plain OpenCL C kernels, e.g. libcublas_arc's). */
-struct CUfunc_st { void *k; char kinds[32]; int nargs; int v2; int psize[256]; char pkind[256]; int dyn, abort_, nontid; };
+struct CUfunc_st { void *k; char kinds[32]; int nargs; int v2; int psize[256]; char pkind[256]; int dyn, abort_, nontid; char name[192]; };
+/* CUDA_ARC_TRACE=1: one stderr line per module load (before and after) and per kernel launch, flushed, so the last line
+   before a crash inside the vendor runtime names the module / kernel that caused it */
+static int trace_on(void) { static int t = -1; if (t < 0) { const char *e = getenv("CUDA_ARC_TRACE"); t = e && *e && *e != '0'; } return t; }
 struct CUmod_st { void *p; char spv[1600]; char *sigs; int native; };
 
 static struct {
@@ -141,7 +144,11 @@ static CUresult init_backend(void) {
   return CUDA_SUCCESS;
 }
 
-static void *qof(CUstream s) { return s ? s->q : G.q; }
+/* CUDA's special stream handles are constants, not objects: 0 = default, 0x1 = CU_STREAM_LEGACY (cudaStreamLegacy),
+   0x2 = CU_STREAM_PER_THREAD (cudaStreamPerThread, used by llama.cpp for weight uploads). All map to the default queue
+   (one host thread drives a context here, so per-thread == legacy ordering). Dereferencing 0x2 was a segfault. */
+#define SPECIAL_STREAM(s) ((uintptr_t)(s) <= 2)
+static void *qof(CUstream s) { return SPECIAL_STREAM(s) ? G.q : s->q; }
 static void finish_all(void) { B->finish(G.q); for (int i = 0; i < G.nstreams; i++) B->finish(G.streams[i]); }
 
 /* ---- init / device -------------------------------------------------------------------------------------------- */
@@ -319,7 +326,9 @@ static size_t image_len(const void *image) {
 static CUresult module_create(const void *il, size_t n, const void *nat, size_t nn, const char *label, char *sigs,
                               CUmodule *m) {
   void *p = NULL; int native = 0;
+  if (trace_on()) { fprintf(stderr, "libcuda_arc: trace: loading module %s (%zu B SPIR-V%s)\n", label ? label : "?", n, nat ? ", native" : ""); fflush(stderr); }
   CUresult rc = B->module_load(il, n, nat, nn, label, &p, &native);
+  if (trace_on()) { fprintf(stderr, "libcuda_arc: trace: module %s -> %d (%s)\n", label ? label : "?", rc, native ? "native" : "spirv"); fflush(stderr); }
   if (rc != CUDA_SUCCESS) { free(sigs); return rc; }
   struct CUmod_st *mod = calloc(1, sizeof *mod);
   if (!mod) abort();
@@ -391,6 +400,7 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
   if (!k) return CUDA_ERROR_NOT_FOUND;
   struct CUfunc_st *f = calloc(1, sizeof *f);
   f->k = k;
+  snprintf(f->name, sizeof f->name, "%s", name);
   const char *e = s;
   while (*e && *e != ' ' && *e != '\n' && *e != '\r') e++;
   if (memchr(s, '|', (size_t)(e - s))) {                                      /* registry v2: translator launch ABI */
@@ -416,6 +426,7 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
 static CUresult launch_v2(CUfunction f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by, unsigned bz,
                           unsigned shmem, CUstream st, void **params, void **extra) {
   if (extra) return CUDA_ERROR_NOT_SUPPORTED;                                   /* CU_LAUNCH_PARAM_BUFFER_* packing */
+  if (trace_on()) { fprintf(stderr, "libcuda_arc: trace: launch %s grid %ux%ux%u block %ux%ux%u shmem %u\n", f->name, gx, gy, gz, bx, by, bz, shmem); fflush(stderr); }
   if (!gx || !gy || !gz || !bx || !by || !bz) return CUDA_ERROR_INVALID_VALUE;
   if (shmem && !f->dyn) return CUDA_ERROR_INVALID_VALUE;                         /* no extern __shared__ to size */
   unsigned i = 0;
@@ -477,7 +488,7 @@ EXPORT CUresult cuStreamCreate(CUstream *s, unsigned flags) {
   *s = st; return CUDA_SUCCESS;
 }
 EXPORT CUresult cuStreamDestroy_v2(CUstream s) {
-  if (s) {
+  if (!SPECIAL_STREAM(s)) {
     B->finish(s->q);
     for (int i = 0; i < G.nstreams; i++) if (G.streams[i] == s->q) { G.streams[i] = G.streams[--G.nstreams]; break; }
     B->queue_destroy(s->q); free(s);
