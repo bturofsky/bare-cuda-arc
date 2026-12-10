@@ -225,6 +225,15 @@ assert "RTX 8000" in a["device"] and a["ptx_sha256"] == b["ptx_sha256"] == m["pt
 assert sum(len(v) for v in a["cases"].values()) == 7 and a["cases"] == b["cases"]
 PY
 grep -q "__local_depot" fixtures/m1/m1_kernels.ptx && grep -q "\.param \.align 4 \.b8 k_struct_param_2\[32\]" fixtures/m1/m1_kernels.ptx && spirv-dis hw/m1/k_struct.spv | grep -q "FuncParamAttr ByVal" && ok "fixtures really exercise local memory + a 32-byte by-value struct (ByVal in SPIR-V)" || bad "m1 fixture coverage"
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh m2 k_dynsmem k_generic_smem >/dev/null 2>&1 && ok "nvcc m2 fixtures (dynamic extern __shared__, generic pointers into shared) translate and spirv-val clean" || bad "m2 fixture build"
+python3 - <<'PY' && ok "hw/m2 MANIFEST matches; recorded A/B: 2/2 outputs bitwise equal, Quadro RTX 8000 vs Intel OpenCL; PTX really uses extern .shared + cvta.shared" || bad "m2 artifacts/evidence"
+import hashlib, json
+m = json.load(open("hw/m2/MANIFEST.json")); ptx = open("fixtures/m2/m2_kernels.ptx").read()
+assert len(m["files"]) == 2 and all(hashlib.sha256(open("hw/m2/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+assert ".extern .shared" in ptx and "cvta.shared.u64" in ptx and m["ptx_sha256"] == hashlib.sha256(ptx.encode()).hexdigest()
+a = json.load(open("evidence/m2_ab_rtx8000_20261210.json")); b = json.load(open("evidence/m2_ab_intel_cpu_runtime_20261210.json"))
+assert "RTX 8000" in a["device"] and a["ptx_sha256"] == b["ptx_sha256"] == m["ptx_sha256"] and len(a["cases"]) == 2 and a["cases"] == b["cases"]
+PY
 python3 - <<'PY' && ok "Iris Xe GPU record: A/B 12/12 bitwise vs RTX 8000 at 971715e and de726db, 13/13 suites, suite 1 PASS with R3 control + R4 red (evidence/)" || bad "Iris Xe GPU evidence"
 import json
 ref = json.load(open("evidence/ab_rtx8000_20261210.json"))["cases"]

@@ -11,7 +11,8 @@ element-level diagnosis."""
 import argparse, ctypes as C, hashlib, json, os, random, struct, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
-PTX = os.path.join(ROOT, "fixtures/m1/m1_kernels.ptx")
+SET = os.environ.get("BCA_FIXTURE_SET", "m1")
+PTX = os.path.join(ROOT, f"fixtures/{SET}/{SET}_kernels.ptx")
 N = 100_003
 
 
@@ -21,6 +22,15 @@ def f32s(n, seed, lo, hi):
 
 
 def cases():
+    """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m2":
+        g = ((N + 255) // 256, 1)
+        return [("k_dynsmem", [("out", 4 * g[0]), ("in", f32s(N, 4, -1, 1)), ("i32", N)], g, (256, 1), 256 * 4),
+                ("k_generic_smem", [("out", 4 * N), ("in", f32s(N, 5, -100, 100)), ("i32", N), ("i32", 1)], g, (256, 1), 256 * 4)]
+    return [c + (0,) for c in cases_m1()]
+
+
+def cases_m1():
     r = random.Random(7)
     sel = struct.pack(f"<{N}i", *[r.randrange(256) for _ in range(N)])
     S = struct.pack("<IIIf4i", 1103515245, 12345, 997, 1.25, 3, -7, 11, -13)   # sizeof(S) = 32 = PTX .b8 [32]
@@ -58,7 +68,7 @@ class Cuda:
         if rc:
             raise RuntimeError(f"{what}: CUDA error {rc}")
 
-    def run(self, kernel, args, grid, block):
+    def run(self, kernel, args, grid, block, dyn=0):
         L = self.L
         f = C.c_void_p(); self.ck(L.cuModuleGetFunction(C.byref(f), self.mod, kernel.encode()), kernel)
         hold, ptrs, outs = [], [], []
@@ -75,7 +85,7 @@ class Cuda:
             else:
                 v = C.c_int32(a[1]); hold.append(v); ptrs.append(C.cast(C.pointer(v), C.c_void_p))
         params = (C.c_void_p * len(ptrs))(*ptrs)
-        self.ck(L.cuLaunchKernel(f, grid[0], grid[1], 1, block[0], block[1], 1, 0, None, params, None), "launch " + kernel)
+        self.ck(L.cuLaunchKernel(f, grid[0], grid[1], 1, block[0], block[1], 1, dyn, None, params, None), "launch " + kernel)
         self.ck(L.cuCtxSynchronize(), "sync")
         res = []
         for d, nb in outs:
@@ -94,9 +104,9 @@ class Intel:
         self.d = self.cl.gpu(H.CL_DEVICE_TYPE_CPU if device == "cpu" else H.CL_DEVICE_TYPE_GPU)
         self.R = H.Runner(self.cl, self.d); self.name = self.cl.info_str(self.d, 0x102B).strip()
 
-    def run(self, kernel, args, grid, block):
+    def run(self, kernel, args, grid, block, dyn=0):
         H, cl, R = self.H, self.cl, self.R
-        spv = open(os.path.join(ROOT, "hw/m1", kernel + ".spv"), "rb").read()
+        spv = open(os.path.join(ROOT, "hw", SET, kernel + ".spv"), "rb").read()
         prog, rc, log = R.build(spv)
         if prog is None:
             raise RuntimeError(f"build {kernel}: {rc} {log[:400]}")
@@ -118,6 +128,8 @@ class Intel:
                 v = C.c_int32(a[1]); cl.check(cl.clSetKernelArg(k, i, 4, C.byref(v)), f"arg {i}")
             i += 1
         nt = C.c_uint32(block[0]); cl.check(cl.clSetKernelArg(k, i, 4, C.byref(nt)), "_ntid_x")
+        if dyn:   # hidden __bca_dynsmem: a __local block sized at launch (CUDA sharedMemBytes)
+            cl.check(cl.clSetKernelArg(k, i + 1, dyn, None), "__bca_dynsmem")
         sz = C.c_size_t
         gsz, lsz = (sz * 2)(grid[0] * block[0], grid[1] * block[1]), (sz * 2)(block[0], block[1])
         cl.check(cl.clEnqueueNDRangeKernel(R.q, k, 2, None, gsz, lsz, 0, None, None), "enqueue " + kernel)
@@ -134,10 +146,10 @@ class Intel:
 
 def run(backend, device, out):
     B = Cuda() if backend == "cuda" else Intel(device)
-    rec = {"backend": backend, "device": B.name, "ptx_sha256": hashlib.sha256(open(PTX, "rb").read()).hexdigest(), "cases": {}}
+    rec = {"set": SET, "backend": backend, "device": B.name, "ptx_sha256": hashlib.sha256(open(PTX, "rb").read()).hexdigest(), "cases": {}}
     raw = {}
-    for name, args, grid, block in cases():
-        bufs = B.run(name, args, grid, block)
+    for name, args, grid, block, dyn in cases():
+        bufs = B.run(name, args, grid, block, dyn)
         rec["cases"][name] = [{"bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()} for b in bufs]
         raw[name] = bufs
         print(f"  {name:9s} grid={grid} block={block} outputs=" + " ".join(h['sha256'][:16] for h in rec['cases'][name]))

@@ -44,6 +44,7 @@
 #define LINE_MAX 4096
 #define TOKLEN 512   /* ggml mangled param names exceed 96 chars */
 #define NAMELEN 512
+#define DYN_SHARED_BASE (1 << 24)   /* offset of the dynamic shared block in the shared offset space */
 
 /* ---- growable output buffer ---------------------------------------------- */
 typedef struct { char *buf; size_t len, cap; } sbuf;
@@ -87,6 +88,8 @@ typedef struct {
   /* __shared__ variables, pooled into one workgroup allocation (byte offsets) */
   struct { char name[128]; int offset, size; } shared[16];
   int nshared, shared_bytes;
+  /* dynamic shared memory: module-scope `.extern .shared .b8 NAME[]` (all alias one launch-sized block) */
+  char dyn[8][128]; int ndyn, uses_dyn;
 
   /* .local per-thread arrays (__local_depotN): one private alloca each; their addresses are carried as i64 */
   struct { char name[128]; int size, align; } locals[16];
@@ -269,6 +272,13 @@ static int get_val(ctx *c, const char *o, const char *want) {
       if (!strcmp(want, "i32")) { int r2 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r2, r); return r2; }
       snprintf(c->fail, sizeof(c->fail), "local symbol %s used as %s", o, want); return -1;
     }
+  for (int i = 0; i < c->ndyn; i++)
+    if (!strcmp(c->dyn[i], o)) {
+      if (!strcmp(want, "float")) { snprintf(c->fail, sizeof(c->fail), "shared symbol %s used as f32", o); return -1; }
+      int r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = add %s 0, %d\n", r, want, DYN_SHARED_BASE);
+      return r;
+    }
   int off = shared_offset(c, o);
   if (off >= 0) {
     int r = c->tmp++;
@@ -349,16 +359,32 @@ static int global_ptr(ctx *c, const char *bracketed) {
 }
 
 /* pointer into the pooled __shared__ allocation: i32 byte offset -> ptr addrspace(3) */
+/* i32 shared offset -> ptr addrspace(3): static pool below DYN_SHARED_BASE, the dynamic block at/above it */
+static int shared_gep(ctx *c, int a) {
+  int p = c->tmp++;
+  if (!c->uses_dyn) {
+    sb_put(&c->out, "  %%t%d = getelementptr i8, ptr addrspace(3) @__bca_shared, i32 %%t%d\n", p, a);
+    return p;
+  }
+  int d = c->tmp++, q = c->tmp++;
+  sb_put(&c->out, "  %%t%d = sub i32 %%t%d, %d\n", d, a, DYN_SHARED_BASE);
+  sb_put(&c->out, "  %%t%d = getelementptr i8, ptr addrspace(3) %%__bca_dynsmem, i32 %%t%d\n", q, d);
+  if (!c->nshared) return q;
+  int s = c->tmp++, k = c->tmp++;
+  sb_put(&c->out, "  %%t%d = getelementptr i8, ptr addrspace(3) @__bca_shared, i32 %%t%d\n", s, a);
+  sb_put(&c->out, "  %%t%d = icmp uge i32 %%t%d, %d\n", k, a, DYN_SHARED_BASE);
+  sb_put(&c->out, "  %%t%d = select i1 %%t%d, ptr addrspace(3) %%t%d, ptr addrspace(3) %%t%d\n", p, k, q, s);
+  return p;
+}
+
 static int shared_ptr(ctx *c, const char *bracketed) {
   char base[TOKLEN]; long long off;
   if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", bracketed); return -1; }
-  if (c->nshared == 0) { snprintf(c->fail, sizeof(c->fail), "ld/st.shared with no .shared declaration"); return -1; }
+  if (c->nshared == 0 && !c->uses_dyn) { snprintf(c->fail, sizeof(c->fail), "ld/st.shared with no .shared declaration"); return -1; }
   int a = get_val(c, base, "i32");
   if (a < 0) return -1;
   if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i32 %%t%d, %lld\n", b, a, off); a = b; }
-  int p = c->tmp++;
-  sb_put(&c->out, "  %%t%d = getelementptr i8, ptr addrspace(3) @__bca_shared, i32 %%t%d\n", p, a);
-  return p;
+  return shared_gep(c, a);
 }
 
 static int special_reg(ctx *c, const char *src) {
@@ -835,6 +861,42 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
     CK(put_val(c, o1, "i64", r));
     return 0;
   }
+  if (!strcmp(op, "cvta.shared.u64")) {             /* shared offset -> generic address */
+    if (c->nshared == 0 && !c->uses_dyn) { snprintf(c->fail, sizeof(c->fail), "cvta.shared with no shared memory"); return 2; }
+    int v = get_val(c, o2, "i32"); CK(v);
+    int p = shared_gep(c, v); CK(p);
+    int g = c->tmp++, r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = addrspacecast ptr addrspace(3) %%t%d to ptr addrspace(4)\n", g, p);
+    sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(4) %%t%d to i64\n", r, g);
+    CK(put_val(c, o1, "i64", r));
+    return 0;
+  }
+  if (!strcmp(op, "cvta.to.shared.u64")) {          /* generic address -> shared offset (generic arithmetic) */
+    if (c->nshared == 0 && !c->uses_dyn) { snprintf(c->fail, sizeof(c->fail), "cvta.to.shared with no shared memory"); return 2; }
+    int v = get_val(c, o2, "i64"); CK(v);
+    int r = c->tmp++;
+    if (c->nshared) {
+      int b = c->tmp++, bi = c->tmp++;
+      sb_put(&c->out, "  %%t%d = addrspacecast ptr addrspace(3) @__bca_shared to ptr addrspace(4)\n", b);
+      sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(4) %%t%d to i64\n", bi, b);
+      sb_put(&c->out, "  %%t%d = sub i64 %%t%d, %%t%d\n", r, v, bi);
+    }
+    if (c->uses_dyn) {
+      int b = c->tmp++, bi = c->tmp++, d = c->tmp++, dd = c->tmp++;
+      sb_put(&c->out, "  %%t%d = addrspacecast ptr addrspace(3) %%__bca_dynsmem to ptr addrspace(4)\n", b);
+      sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(4) %%t%d to i64\n", bi, b);
+      sb_put(&c->out, "  %%t%d = sub i64 %%t%d, %%t%d\n", d, v, bi);
+      sb_put(&c->out, "  %%t%d = add i64 %%t%d, %d\n", dd, d, DYN_SHARED_BASE);
+      if (c->nshared) {     /* inside the static pool -> its offset, else the dynamic block's */
+        int k = c->tmp++, s2 = c->tmp++;
+        sb_put(&c->out, "  %%t%d = icmp ult i64 %%t%d, %d\n", k, r, c->shared_bytes);
+        sb_put(&c->out, "  %%t%d = select i1 %%t%d, i64 %%t%d, i64 %%t%d\n", s2, k, r, dd);
+        r = s2;
+      } else r = dd;
+    }
+    CK(put_val(c, o1, "i64", r));
+    return 0;
+  }
   if (!strcmp(op, "cvta.global.u64")) {     /* SVM: a global address is its own generic address */
     int v = get_val(c, o2, "i64"); CK(v);
     CK(put_val(c, o1, "i64", v));
@@ -940,6 +1002,21 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           memcpy(line, q, len); line[len] = 0;
           char *t = line;
           while (*t == ' ' || *t == '\t') t++;
+          if (sc == 0 && !strncmp(t, ".extern .shared", 15)) {
+            const char *b8 = strstr(t, ".b8"), *lb = strchr(t, '[');
+            if (!b8 || !lb || lb[1] != ']' || c.ndyn >= 8) {
+              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .extern .shared form: %s", t); return 2;
+            }
+            const char *nm = b8 + 3; while (*nm == ' ' || *nm == '\t') nm++;
+            snprintf(c.dyn[c.ndyn], 128, "%.*s", (int)(lb - nm), nm);
+            size_t dl = strlen(c.dyn[c.ndyn]);
+            for (const char *f = brace; (f = strstr(f, c.dyn[c.ndyn])) && f < end; f++) {
+              char before = f[-1], after = f[dl];
+              if (!(isalnum((unsigned char)after) || after == '_' || after == '$') &&
+                  !(isalnum((unsigned char)before) || before == '_' || before == '$')) { c.uses_dyn = 1; break; }
+            }
+            c.ndyn++;
+          }
           if (sc == 1 && !strncmp(t, ".local", 6)) {
             int lal = 0, lsz = 0; char lnm[128];
             if (sscanf(t, ".local .align %d .b8 %127[^[][%d]", &lal, lnm, &lsz) != 3 || lal <= 0 || lsz <= 0 || c.nlocals >= 16) {
@@ -1090,7 +1167,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : c.params[i].lty;
     sb_put(&c.out, "%s%s %%%s", i ? ", " : "", lt, c.params[i].name);
   }
-  sb_put(&c.out, ", i32 %%_ntid_x)%s {\n", "@@KMD@@");
+  sb_put(&c.out, ", i32 %%_ntid_x%s)%s {\n", c.uses_dyn ? ", ptr addrspace(3) %__bca_dynsmem" : "", "@@KMD@@");
   sb_put(&c.out, "entry:\n");
   for (int i = 0; i < c.nregs; i++)
     sb_put(&c.out, "  %%slot.%s = alloca %s, align 8\n", c.regs[i].name + 1, c.regs[i].ty);
@@ -1114,7 +1191,10 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       {
         size_t sl0 = strlen(s);
         while (sl0 && (s[sl0 - 1] == ' ' || s[sl0 - 1] == '\t' || s[sl0 - 1] == '\r')) s[--sl0] = 0;
-        if (sl0 > 1 && s[sl0 - 1] == '}' && s[sl0 - 2] == ';') s[--sl0] = 0;
+        if (sl0 > 1 && s[sl0 - 1] == '}') {                                   /* "stmt; }" or "stmt;}" */
+          s[--sl0] = 0;
+          while (sl0 && (s[sl0 - 1] == ' ' || s[sl0 - 1] == '\t')) s[--sl0] = 0;
+        }
       }
       if (*s == 0 || *s == '/' || *s == '.' || *s == '}') { q = nl + 1; continue; }
 

@@ -377,3 +377,18 @@ Red control: changing one struct field (scale 1.25 -> 1.5) on the Intel side cha
 llama.cpp b76b1337 `libggml-cuda.so` survey: **47 of 7,112 kernels now translate (was 9), 2 modules complete**
 (`evidence/ggml_cuda_survey_m1_20261210.json`). Next first-blockers: printf format strings (1,790), predicate/scope
 forms now fixed, dynamic `extern .shared` (1,724), ftz math, `bar.warp.sync`, `prmt`, `dp4a`.
+
+## 19. 2026-12-10 — milestone 2a: dynamic shared memory and generic pointers into shared memory
+
+Module-scope `.extern .shared .b8 NAME[]` (llama.cpp: `data_mmv`, `meta`, `tile_Q`, `data_mul_mat_q`, …) becomes a
+hidden trailing `ptr addrspace(3) %__bca_dynsmem` kernel argument (after `_ntid_x`), sized at launch exactly like
+`cuLaunchKernel`'s `sharedMemBytes` (OpenCL: `clSetKernelArg(k, i, bytes, NULL)`). Shared addresses stay byte offsets:
+the static pool keeps `[0, S)`, the dynamic block lives at `[1<<24, …)`, and `cvta.shared` / `cvta.to.shared`
+convert through GENERIC arithmetic only. A first design that turned shared addresses into integers of addrspace(3)
+pointers crashed Intel's OpenCL compiler (`PLEASE submit a bug report`) and was reverted; with this design every
+previously committed SPIR-V artifact is again **byte-identical**. Also: inline-asm scope closers written `stmt; }`.
+**Bitwise A/B** (`BCA_FIXTURE_SET=m2 tools/m1_ab.py`, nvcc 13.0 -O3 sm_75 `fixtures/m2/m2_kernels.ptx`): k_dynsmem
+(tree reduction in launch-sized shared memory), k_generic_smem (generic pointers selecting static shared, dynamic
+shared or global at run time) — **2/2 outputs bitwise identical, Quadro RTX 8000 vs Intel OpenCL CPU runtime**.
+Red control: the other selector value (dynamic vs static block) changes the output hash. Regression: milestone-1
+A/B 7/7 identical, suites reduce/pool/gemm PASS. Iris Xe GPU run pending.
