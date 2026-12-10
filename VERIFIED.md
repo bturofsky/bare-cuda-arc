@@ -743,3 +743,18 @@ fp64 reciprocal, the cooperative grid-sync softmax). Harness 79/79.
   precompiled Iris Xe binaries: building on bb23. Regressions after the driver change (bb23, Intel CPU runtime):
   shim_suite PASS (section-12 hashes), rt_test identical to the RTX 8000, cublas_test PASS. Windows bundle rebuilt
   (manifests last). Harness 81/81.
+
+## 33. 2026-12-10 — Iris Xe GPU: f16 fix and the Level Zero backend proven on hardware (laptop records, merged 699e0e4)
+
+* **f16 conversion fix on the GPU:** m1 8/8 and m1h 3/3 (65,536 halves + 453,966 boundary floats) bitwise vs the RTX 8000
+  (`evidence/m1*_ab_irisxe_gpu_*_3f.json`; before the fix m1 k_cvt was DIFFER). NOTE: `tools/m1_ab.py` drives OpenCL
+  directly, so its two records (named L0 / opencl) are both OpenCL GPU runs (their `backend` field says `opencl`).
+* **Level Zero backend on the GPU (first execution anywhere):** through our DLLs, default backend = Level Zero, static
+  runtime DLLs as shipped: driver shim_suite PASS with the section-12 hashes; runtime rt_test_win PASS (identical to the
+  RTX 8000, name aside); cuBLAS 10/10 within bound + refusal 15. Same under `CUDA_ARC_BACKEND=opencl`. Red control fired
+  (one flipped hash -> DIFFER). Not yet reported: whether rt_test's precompiled tgllp binary loaded or the SPIR-V
+  fallback line appeared (asked).
+
+**GATE STATUS (supersedes the 2026-12-10T13:1xZ note above):** milestones 1, 1h, 2, 2b, 2c, 4, 5 and printf — proven
+bitwise on the Iris Xe GPU (OpenCL); driver, runtime and cuBLAS — proven on the GPU under Level Zero AND OpenCL.
+Still CPU-runtime only: m6, m7 (queued with the laptop).
