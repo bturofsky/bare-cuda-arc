@@ -455,3 +455,22 @@ records re-verified bitwise (12-case A/B, m1, m2, m2b, printf, shim, suite 1 wit
 NaN canonicalisation + vectorisers off. llama.cpp ggml-cuda: **4,718 of 7,112 kernels (66%), 51 modules complete**
 (`evidence/ggml_cuda_survey_m2c_20261210.json`). Next: tensor cores (ldmatrix/mma), half2 arithmetic (f16x2),
 bar.red.or.pred, add.rz.
+
+## 23. 2026-12-10 — milestone 4: tensor cores (warp-level MMA emulated with sub-group shuffles); llama.cpp 79%
+
+`mma.sync`, `ldmatrix` and `movmatrix` (llama.cpp's sm_75 forms) are emulated from the PTX ISA fragment layouts: each
+lane (g = lane>>2, t = lane&3) fetches the fragment elements it needs from the lanes that hold them with 32-wide
+sub-group shuffles and computes its own outputs; `ldmatrix` shuffles the per-row addresses (generic or .shared) and
+loads; `.trans`/`movmatrix` gather 16-bit halves. **A/B** (`BCA_FIXTURE_SET=m4`, inline-PTX fixtures, 512 random
+tiles each, RTX 8000 vs Intel OpenCL CPU runtime):
+* `mma.m8n8k16.row.col.s32.s8.s8.s32` (llama.cpp's quantised MMQ, 173k uses) — **bitwise identical**
+* `ldmatrix.m8n8.x4`, `.x4.trans`, `.x2` (generic addresses into shared) and `movmatrix.m8n8.trans` — **bitwise identical**
+* `mma.m16n8k8 f16.f16.f16.f16` — 99.97% of halves bitwise identical, max 1 half-ulp
+* `mma.m16n8k8 f32.f16.f16.f32` — 47.5% bitwise identical; max |ours - NVIDIA| / (|c| + sum|a_k b_k|) = 4.84 x 2^-24,
+  within the 9-term float-sum bound (9 x 2^-24). NVIDIA's tensor-core adder is not IEEE-sequential: a published-model
+  emulation (Fasi et al. 2021: exact products, alignment to the largest exponent with truncation, round-toward-zero;
+  `tools/tc_accum_model.py`) reproduces 96.4% bitwise with 25 alignment bits; the residual (+-1..2 ulp, mixed-sign
+  sums) needs the newer Khattak & Mikaitis (2025) model — recorded as the route to exactness, not yet implemented.
+llama.cpp ggml-cuda: **5,625 of 7,112 kernels (79%), 52 modules complete** (`evidence/ggml_cuda_survey_m4_20261210.json`).
+Next: 203 large MMA kernels exceed the 4 MiB IR limit (shuffle expansion -> raise the limit or emit loops), f16x2
+arithmetic (521), bar.red.or.pred (384), module-symbol operands (295), add.rz (48).

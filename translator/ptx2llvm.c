@@ -542,6 +542,54 @@ static int printf_layout(const unsigned char *f, int n, int *soff, int *ns) {
   return off;
 }
 
+
+/* ---- tensor-core emulation helpers -------------------------------------------------------------------------- */
+static int tc_lane(ctx *c) {
+  int v = c->tmp++; c->uses_subgroups = 1;
+  sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z22get_sub_group_local_idv()\n", v);
+  return v;
+}
+static int tc_shfl(ctx *c, int val, int lane) {          /* i32 value from sub-group lane `lane` (an i32 temp) */
+  int r = c->tmp++; c->uses_subgroups = 1;
+  sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z23intel_sub_group_shuffleij(i32 %%t%d, i32 %%t%d) #0\n", r, val, lane);
+  return r;
+}
+static int tc_op(ctx *c, const char *op, int a, int b) {
+  int r = c->tmp++; sb_put(&c->out, "  %%t%d = %s i32 %%t%d, %%t%d\n", r, op, a, b); return r;
+}
+static int tc_opi(ctx *c, const char *op, int a, int k) {
+  int r = c->tmp++; sb_put(&c->out, "  %%t%d = %s i32 %%t%d, %d\n", r, op, a, k); return r;
+}
+/* half (low/high 16 bits of an i32) -> float */
+static int tc_h2f(ctx *c, int v32, int hi) {
+  int s = hi ? tc_opi(c, "lshr", v32, 16) : v32;
+  int t16 = c->tmp++, h = c->tmp++, f = c->tmp++;
+  sb_put(&c->out, "  %%t%d = trunc i32 %%t%d to i16\n  %%t%d = bitcast i16 %%t%d to half\n  %%t%d = fpext half %%t%d to float\n",
+         t16, s, h, t16, f, h);
+  return f;
+}
+static int tc_f2h16(ctx *c, int f) {                     /* float -> half bits (zext to i32) */
+  int h = c->tmp++, b = c->tmp++, z = c->tmp++;
+  sb_put(&c->out, "  %%t%d = fptrunc float %%t%d to half\n  %%t%d = bitcast half %%t%d to i16\n  %%t%d = zext i16 %%t%d to i32\n",
+         h, f, b, h, z, b);
+  return z;
+}
+/* operand groups of a vector instruction: "{a, b}, {c}, [addr]" -> groups of register names */
+static int tc_groups(char tok[][TOKLEN], int ntok, char g[6][8][TOKLEN], int *cnt, char *addr) {
+  int ng = -1, open = 0;
+  addr[0] = 0;
+  for (int k = 1; k < ntok; k++) {
+    char *s = tok[k];
+    if (strchr(s, '[')) { snprintf(addr, TOKLEN, "%s", s); continue; }
+    if (*s == '{') { if (ng >= 5) return -1; ng++; cnt[ng] = 0; open = 1; while (*s == '{') s++; }
+    else if (!open) { if (ng >= 5) return -1; ng++; cnt[ng] = 0; }
+    char v[TOKLEN]; snprintf(v, sizeof v, "%s", s);
+    char *e = strchr(v, '}'); if (e) { *e = 0; open = 0; }
+    if (v[0] && cnt[ng] < 8) snprintf(g[ng][cnt[ng]++], TOKLEN, "%s", v);
+  }
+  return ng + 1;
+}
+
 /* ---- statement executor ---------------------------------------------------------
    ops[0] is the opcode; ops[1..] are its operands (comma/space split).
    returns 0 ok, 1 terminator emitted, 2 hard-fail (c->fail set). */
@@ -1095,6 +1143,139 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       CK(put_val(c, o1, "i1", r));
     }
     return 0;
+  }
+
+  /* ---- warp-level tensor-core instructions (sub-group emulation of the PTX ISA fragment layouts) -------------- */
+  if (!strncmp(op, "mma.sync.aligned.", 17) || !strncmp(op, "ldmatrix.sync.aligned.", 22) ||
+      !strncmp(op, "movmatrix.sync.aligned.", 23)) {
+    char g[6][8][TOKLEN]; int cnt[6] = { 0 }; char addr[TOKLEN];
+    int ng = tc_groups(tok, ntok, g, cnt, addr);
+    int lane = tc_lane(c), gid = tc_opi(c, "lshr", lane, 2), tig = tc_opi(c, "and", lane, 3);
+    if (!strcmp(op, "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32")) {
+      /* A 8x16 s8 (row): lane holds row g, k = 4t..4t+3.  B 16x8 s8 (col): lane holds k = 4t..4t+3 of column g.
+         D 8x8 s32: lane holds row g, cols 2t, 2t+1.  Exact integer arithmetic (wrapping, as on NVIDIA). */
+      if (ng != 4 || cnt[0] != 2 || cnt[1] != 1 || cnt[2] != 1 || cnt[3] != 2) { snprintf(c->fail, sizeof(c->fail), "mma m8n8k16 operands"); return 2; }
+      int A = get_val(c, g[1][0], "i32"); CK(A);
+      int B = get_val(c, g[2][0], "i32"); CK(B);
+      for (int i = 0; i < 2; i++) {
+        int acc = get_val(c, g[3][i], "i32"); CK(acc);
+        int n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), i);           /* column 2t+i */
+        for (int p = 0; p < 4; p++) {
+          int a = tc_shfl(c, A, tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p));
+          int b = tc_shfl(c, B, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
+          for (int q = 0; q < 4; q++) {
+            int ab = tc_opi(c, "ashr", tc_opi(c, "shl", a, 24 - 8 * q), 24);
+            int bb = tc_opi(c, "ashr", tc_opi(c, "shl", b, 24 - 8 * q), 24);
+            acc = tc_op(c, "add", acc, tc_op(c, "mul", ab, bb));
+          }
+        }
+        CK(put_val(c, g[0][i], "i32", acc));
+      }
+      return 0;
+    }
+    if (!strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32") || !strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16")) {
+      /* A 16x8 f16 (row): a0 = row g, k 2t,2t+1; a1 = row g+8.  B 8x8 f16 (col): b0 = k 2t,2t+1 of column g.
+         D: f32 -> 4 regs {(g,2t),(g,2t+1),(g+8,2t),(g+8,2t+1)}; f16 -> 2 regs packed {(g,2t|2t+1),(g+8,...)}.
+         Products of f16 are exact in f32; NVIDIA's tensor-core accumulation order/precision is undocumented, so the
+         sum is not guaranteed bitwise (checked against a bound). Order here: k = 0..7, f32. */
+      int f16acc = strstr(op, ".f16.f16.f16.f16") != NULL;
+      if (ng != 4 || cnt[1] != 2 || cnt[2] != 1 || cnt[0] != (f16acc ? 2 : 4) || cnt[3] != (f16acc ? 2 : 4)) {
+        snprintf(c->fail, sizeof(c->fail), "mma m16n8k8 operands"); return 2;
+      }
+      int A0 = get_val(c, g[1][0], "i32"); CK(A0);
+      int A1 = get_val(c, g[1][1], "i32"); CK(A1);
+      int B0 = get_val(c, g[2][0], "i32"); CK(B0);
+      int accs[4];
+      for (int e = 0; e < 4; e++) {
+        if (f16acc) { int cv = get_val(c, g[3][e / 2], "i32"); CK(cv); accs[e] = tc_h2f(c, cv, e % 2); }
+        else { accs[e] = get_val(c, g[3][e], "float"); CK(accs[e]); }
+      }
+      for (int p = 0; p < 4; p++) {                       /* k = 2p, 2p+1 */
+        int src = tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p);
+        int a0 = tc_shfl(c, A0, src), a1 = tc_shfl(c, A1, src);
+        for (int e = 0; e < 4; e++) {
+          int n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), e % 2);
+          int b = tc_shfl(c, B0, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
+          int ar = e < 2 ? a0 : a1;
+          for (int q = 0; q < 2; q++) {
+            int x = tc_h2f(c, ar, q), y = tc_h2f(c, b, q), m = c->tmp++, s = c->tmp++;
+            sb_put(&c->out, "  %%t%d = fmul float %%t%d, %%t%d\n  %%t%d = fadd float %%t%d, %%t%d\n", m, x, y, s, accs[e], m);
+            accs[e] = s;
+          }
+        }
+      }
+      if (f16acc) {
+        for (int r = 0; r < 2; r++) {
+          int lo = tc_f2h16(c, accs[2 * r]), hi = tc_f2h16(c, accs[2 * r + 1]);
+          CK(put_val(c, g[0][r], "i32", tc_op(c, "or", lo, tc_opi(c, "shl", hi, 16))));
+        }
+      } else for (int e = 0; e < 4; e++) CK(put_val(c, g[0][e], "float", accs[e]));
+      return 0;
+    }
+    if (!strncmp(op, "ldmatrix.sync.aligned.m8n8.", 27)) {
+      /* matrix j's row r address comes from lane 8j + r (generic or shared). Non-trans: lane gets row g, cols 2t,2t+1.
+         .trans: lane gets (row 2t, col g) and (row 2t+1, col g). */
+      int trans = strstr(op, ".trans") != NULL, shared = strstr(op, ".shared") != NULL;
+      int nm = strstr(op, ".x4") ? 4 : strstr(op, ".x2") ? 2 : 1;
+      if (!strstr(op, ".b16") || ng != 1 || cnt[0] != nm || !addr[0]) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+      char base[TOKLEN]; long long off;
+      if (split_addr(addr, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "ldmatrix address %s", addr); return 2; }
+      int ad = get_val(c, base, "i64"); CK(ad);
+      if (off) { int t2 = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", t2, ad, off); ad = t2; }
+      int lo = c->tmp++, hi = c->tmp++, his = c->tmp++;
+      sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = trunc i64 %%t%d to i32\n", lo, ad, his, ad, hi, his);
+      for (int j = 0; j < nm; j++) {
+        int val;
+        if (!trans) {
+          int src = tc_opi(c, "add", gid, 8 * j);
+          int L = tc_shfl(c, lo, src), H = tc_shfl(c, hi, src);
+          int a64 = c->tmp++, h64 = c->tmp++, sh = c->tmp++, l64 = c->tmp++, full = c->tmp++, bo = c->tmp++, fa = c->tmp++;
+          sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
+                 "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = zext i32 %%t%d to i64\n", l64, L, h64, H, sh, h64, a64, sh, l64, bo, tig);
+          sb_put(&c->out, "  %%t%d = shl i64 %%t%d, 2\n  %%t%d = add i64 %%t%d, %%t%d\n", full, bo, fa, a64, full);
+          int p = c->tmp++; val = c->tmp++;
+          if (shared) { int o32 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", o32, fa); p = shared_gep(c, o32);
+            sb_put(&c->out, "  %%t%d = load i32, ptr addrspace(3) %%t%d, align 4\n", val, p); }
+          else sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(4)\n  %%t%d = load i32, ptr addrspace(4) %%t%d, align 4\n", p, fa, val, p);
+        } else {
+          int parts[2];
+          for (int q = 0; q < 2; q++) {
+            int src = tc_opi(c, "add", tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q), 8 * j);
+            int L = tc_shfl(c, lo, src), H = tc_shfl(c, hi, src);
+            int a64 = c->tmp++, h64 = c->tmp++, sh = c->tmp++, l64 = c->tmp++, go = c->tmp++, bo = c->tmp++, fa = c->tmp++;
+            sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
+                   "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = zext i32 %%t%d to i64\n", l64, L, h64, H, sh, h64, a64, sh, l64, go, gid);
+            sb_put(&c->out, "  %%t%d = shl i64 %%t%d, 1\n  %%t%d = add i64 %%t%d, %%t%d\n", bo, go, fa, a64, bo);
+            int p = c->tmp++, v16 = c->tmp++, z = c->tmp++;
+            if (shared) { int o32 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", o32, fa); p = shared_gep(c, o32);
+              sb_put(&c->out, "  %%t%d = load i16, ptr addrspace(3) %%t%d, align 2\n", v16, p); }
+            else sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(4)\n  %%t%d = load i16, ptr addrspace(4) %%t%d, align 2\n", p, fa, v16, p);
+            sb_put(&c->out, "  %%t%d = zext i16 %%t%d to i32\n", z, v16);
+            parts[q] = z;
+          }
+          val = tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16));
+        }
+        CK(put_val(c, g[0][j], "i32", val));
+      }
+      return 0;
+    }
+    if (!strcmp(op, "movmatrix.sync.aligned.m8n8.trans.b16")) {
+      /* fragment (row g, cols 2t,2t+1) of an 8x8 b16 matrix -> its transpose: lane needs M[2t][g] and M[2t+1][g];
+         M[R][C] lives in lane 4R + C/2, half C%2 */
+      if (ng != 2 || cnt[0] != 1 || cnt[1] != 1) { snprintf(c->fail, sizeof(c->fail), "movmatrix operands"); return 2; }
+      int M = get_val(c, g[1][0], "i32"); CK(M);
+      int parts[2];
+      int gh = tc_opi(c, "lshr", gid, 1), gl = tc_opi(c, "and", gid, 1), sh = tc_opi(c, "shl", gl, 4);
+      for (int q = 0; q < 2; q++) {
+        int R = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q);
+        int v = tc_shfl(c, M, tc_op(c, "add", tc_opi(c, "shl", R, 2), gh));
+        parts[q] = tc_opi(c, "and", tc_op(c, "lshr", v, sh), 65535);
+      }
+      CK(put_val(c, g[0][0], "i32", tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16))));
+      return 0;
+    }
+    snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op);
+    return 2;
   }
 
   /* ---- predicates and selects ---------------------------------------------------- */

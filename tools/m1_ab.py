@@ -24,6 +24,18 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m4":
+        r = random.Random(13); NB = 512
+        i32 = lambda n, lo, hi: struct.pack(f"<{n}i", *[r.randint(lo, hi) for _ in range(n)])
+        h2 = lambda n: struct.pack(f"<{2 * n}e", *[r.uniform(-2, 2) for _ in range(2 * n)])
+        g, b = (NB, 1), (32, 1)
+        return [("k_mma_s8", [("out", 4 * 64 * NB), ("in", i32(32 * NB, -2**31, 2**31 - 1)), ("in", i32(32 * NB, -2**31, 2**31 - 1)),
+                              ("in", i32(64 * NB, -2**20, 2**20))], g, b, 0),
+                ("k_mma_f32", [("out", 4 * 128 * NB), ("in", h2(64 * NB)), ("in", h2(32 * NB)),
+                               ("in", struct.pack(f"<{128 * NB}f", *[r.uniform(-8, 8) for _ in range(128 * NB)]))], g, b, 0),
+                ("k_mma_f16", [("out", 4 * 64 * NB), ("in", h2(64 * NB)), ("in", h2(32 * NB)), ("in", h2(64 * NB))], g, b, 0),
+                ("k_ldm", [("out", 4 * 320 * NB), ("in", struct.pack(f"<{256 * NB}H", *[r.getrandbits(16) for _ in range(256 * NB)]))], g, b, 0),
+                ("k_movm", [("out", 4 * 32 * NB), ("in", struct.pack(f"<{32 * NB}I", *[r.getrandbits(32) for _ in range(32 * NB)]))], g, b, 0)]
     if SET == "m2c":
         r = random.Random(11); n = 4096
         sp = [1e-39, -1e-40, 1.4e-45, -1.4e-45, 0.0, -0.0, float("nan"), float("inf"), -float("inf"),
@@ -215,6 +227,23 @@ APPROX = {"k_approx": (["exp2", "log2", "fdividef", "rsqrt", "sin", "cos", "tanh
                         ("abs", 2.0 ** -19), ("abs", 2.0 ** -19), ("rel", 2.0 ** -10)])}
 
 
+# tensor-core f16 MMA: NVIDIA's accumulation order/precision is undocumented -> ULP bound + bitwise fraction reported
+TC_ULP = {"k_mma_f16": ("e", 1)}
+# f16 x f16 -> f32 MMA: error relative to the terms' magnitude, |ours - NVIDIA| / (|c| + sum|a_k b_k|) <= 9 * 2^-24
+# (the standard bound for a 9-term float sum; NVIDIA's own tensor-core adder truncates and is not IEEE-sequential)
+TC_SCALED = {"k_mma_f32": 9 * 2.0 ** -24}
+
+
+def _ulp_cmp(fmt, xa, xb):
+    """(max ulp distance, fraction bitwise equal) between two packed float arrays"""
+    w = 4 if fmt == "f" else 2
+    ia = struct.unpack(f"<{len(xa) // w}{'i' if w == 4 else 'h'}", xa); ib = struct.unpack(f"<{len(xb) // w}{'i' if w == 4 else 'h'}", xb)
+    top = (1 << 31) if w == 4 else (1 << 15)
+    key = lambda v: v if v >= 0 else -(v + top)          # monotone integer ordering of IEEE bits
+    worst = max(abs(key(p) - key(q)) for p, q in zip(ia, ib))
+    return worst, sum(p == q for p, q in zip(ia, ib)) / len(ia)
+
+
 def _bins(path):
     out, b = [], open(path + ".bin", "rb").read()
     o = 0
@@ -226,8 +255,41 @@ def _bins(path):
 def compare(a, b):
     A, B = json.load(open(a)), json.load(open(b))
     ok = True
+    ORIG = list(A["cases"])          # raw .bin buffers are in this order; filters below must not shift the indexing
+    if any(k in A["cases"] for k in TC_SCALED):
+        ra, rb, names = _bins(a), _bins(b), ORIG
+        args = {c[0]: c[1] for c in cases()}
+        for idx, name in enumerate(names):
+            if name not in TC_SCALED:
+                continue
+            ar = args[name]
+            Am = struct.unpack(f"<{len(ar[1][1]) // 2}e", ar[1][1]); Bm = struct.unpack(f"<{len(ar[2][1]) // 2}e", ar[2][1])
+            Cm = struct.unpack(f"<{len(ar[3][1]) // 4}f", ar[3][1])
+            xa = struct.unpack(f"<{len(ra[idx]) // 4}f", ra[idx]); xb = struct.unpack(f"<{len(rb[idx]) // 4}f", rb[idx])
+            worst, same = 0.0, 0
+            for i in range(len(xa)):
+                blk, rr, nn = i // 128, (i % 128) // 8, i % 8
+                sc = abs(Cm[i]) + sum(abs(Am[blk * 128 + rr * 8 + k] * Bm[blk * 64 + nn * 8 + k]) for k in range(8))
+                worst = max(worst, abs(xa[i] - xb[i]) / sc if sc else 0.0); same += xa[i] == xb[i]
+            good = worst <= TC_SCALED[name]; ok &= good
+            print(f"  {'WITHIN ' if good else 'EXCEEDS'} {name}: max |diff|/(|c|+sum|ab|) = {worst / 2**-24:.2f} x 2^-24 (bound 9), "
+                  f"{same / len(xa):.4%} bitwise identical")
+        A = dict(A); B = dict(B)
+        A["cases"] = {k: v for k, v in A["cases"].items() if k not in TC_SCALED}
+        B["cases"] = {k: v for k, v in B["cases"].items() if k not in TC_SCALED}
+    if any(k in A["cases"] for k in TC_ULP):
+        ra, rb, names = _bins(a), _bins(b), ORIG
+        for idx, name in enumerate(names):
+            if name in TC_ULP:
+                fmt, bound = TC_ULP[name]
+                worst, frac = _ulp_cmp(fmt, ra[idx], rb[idx])
+                good = worst <= bound; ok &= good
+                print(f"  {'WITHIN ' if good else 'EXCEEDS'} {name}: max {worst} ulp vs NVIDIA (bound {bound}), {frac:.4%} of values bitwise identical")
+        A = dict(A); B = dict(B)
+        A["cases"] = {k: v for k, v in A["cases"].items() if k not in TC_ULP}
+        B["cases"] = {k: v for k, v in B["cases"].items() if k not in TC_ULP}
     if any(k in A["cases"] for k in APPROX):     # approximate math: relative error vs NVIDIA per function, not bitwise
-        ra, rb, names = _bins(a), _bins(b), list(A["cases"])
+        ra, rb, names = _bins(a), _bins(b), ORIG
         idx = 0
         for name in names:
             for k in range(len(A["cases"][name])):
