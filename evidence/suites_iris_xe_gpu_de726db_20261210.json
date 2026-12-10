@@ -1,0 +1,129 @@
+{
+ "device": {
+  "name": "Intel(R) Iris(R) Xe Graphics",
+  "vendor": "Intel(R) Corporation",
+  "driver": "32.0.101.7085",
+  "device_version": "OpenCL 3.0 NEO ",
+  "il_version": "SPIR-V_1.5 SPIR-V_1.4 SPIR-V_1.3 SPIR-V_1.2 SPIR-V_1.1 SPIR-V_1.0 ",
+  "compute_units": 80,
+  "max_work_group_size": 512,
+  "global_mem_bytes": 19563843584,
+  "max_alloc_bytes": 4294959104,
+  "subgroup_sizes": [
+   8,
+   16,
+   32
+  ],
+  "has_cl_khr_il_program": true,
+  "has_cl_intel_subgroups": true
+ },
+ "device_type": "gpu",
+ "utc": "2026-12-10T04:55:09Z",
+ "suites": {
+  "launch": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0
+   ],
+   "checked": "2x1024"
+  },
+  "realfat": {
+   "ok": true,
+   "mismatches": 0,
+   "checked": "1024 (real nvcc 12.4 fatbin, LZ4 PTX)"
+  },
+  "compress": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0
+   ],
+   "checked": "zstd 1024 + deflate 1024"
+  },
+  "multi": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0,
+    0
+   ],
+   "checked": "vectorAdd, scale(f32 2.5), cached vectorAdd"
+  },
+  "loop": {
+   "ok": true,
+   "mismatches": 0,
+   "checked": "1024 by 512 threads x 2 iterations (grid-stride, %nctaid.x)"
+  },
+  "reduce": {
+   "ok": true,
+   "blockSum": 32896.0,
+   "want": 32896.0,
+   "atomicCount": 128,
+   "want_count": 128
+  },
+  "pool": {
+   "ok": true,
+   "got": [
+    -1.0,
+    -10.0
+   ],
+   "want": [
+    -1.0,
+    -10.0
+   ]
+  },
+  "shfl": {
+   "ok": true,
+   "mismatches": {
+    "warpSum_bfly": 0,
+    "warpScan_up_dp": 0,
+    "selp_u64": 0
+   },
+   "checked": "256 lanes each"
+  },
+  "simd": {
+   "ok": true,
+   "mismatches": {
+    "shfl_idx_broadcast": 0,
+    "selp_f32_imm": 0
+   },
+   "checked": "256 lanes each"
+  },
+  "stream": {
+   "ok": true,
+   "mismatches": 0,
+   "gpu_ms": 0.448072,
+   "enqueue_returned_s": 0.2106,
+   "checked": "1048576 elements, async enqueue + event wait"
+  },
+  "isa_cache": {
+   "ok": true,
+   "binary_bytes": 8000,
+   "binary_sha256_16": "b15037cce187541d",
+   "il_build_ms": 0.0,
+   "binary_load_ms": 0.0,
+   "mismatches": [
+    0,
+    0
+   ]
+  },
+  "gemm": {
+   "ok": true,
+   "max_rel_err_vs_float64": 2.9329452730930683e-06,
+   "gpu_ms": 0.064375,
+   "checked": "128x128x128, all 16384 elements"
+  },
+  "perf": {
+   "ok": true,
+   "translated_ms_median": 10.1522,
+   "native_ms_median": 10.1656,
+   "ratio": 0.999,
+   "gate": "<= 2.0",
+   "runs": 30,
+   "n": 16777216
+  }
+ },
+ "passed": 13,
+ "total": 13
+}

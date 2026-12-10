@@ -1,0 +1,54 @@
+{
+ "probe": {
+  "name": "Intel(R) Iris(R) Xe Graphics",
+  "vendor": "Intel(R) Corporation",
+  "driver": "32.0.101.7085",
+  "device_version": "OpenCL 3.0 NEO ",
+  "il_version": "SPIR-V_1.5 SPIR-V_1.4 SPIR-V_1.3 SPIR-V_1.2 SPIR-V_1.1 SPIR-V_1.0 ",
+  "compute_units": 80,
+  "max_work_group_size": 512,
+  "global_mem_bytes": 19563843584,
+  "max_alloc_bytes": 4294959104,
+  "subgroup_sizes": [
+   8,
+   16,
+   32
+  ],
+  "has_cl_khr_il_program": true,
+  "has_cl_intel_subgroups": true
+ },
+ "utc": "2026-12-10T04:55:03Z",
+ "build": {
+  "rc": 0,
+  "log": "",
+  "spv_bytes": 1796,
+  "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
+ },
+ "pass_launch": {
+  "n": 1000003,
+  "groups": 3907,
+  "wg": 256,
+  "mismatches": 0,
+  "gpu_ms": 0.408489
+ },
+ "R1_corrupt_one": {
+  "mismatches": 1
+ },
+ "R2_wrong_ntid_x": {
+  "mismatches": 499968
+ },
+ "R3_truncated_spv": {
+  "build_rc": 0,
+  "kernel_rc": -46,
+  "rejected": true,
+  "stage": "kernel",
+  "control_intact_accepted": true
+ },
+ "R4_prefix_artifact": {
+  "mismatches": 499968,
+  "sha256": "7c97a213a8b59c491be60129d50fc070befcdeaceba2a1fc858006ab6a8d91d0"
+ },
+ "receipts_valid": true,
+ "device_type": "gpu",
+ "verdict": "PASS \u2014 CUDA kernel executed on Intel GPU hardware, every element verified"
+}
