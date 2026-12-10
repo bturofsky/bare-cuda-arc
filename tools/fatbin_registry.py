@@ -7,7 +7,8 @@ that nvcc's host code passes to __cudaRegisterFatBinary (libcudart_arc -> cuModu
     (compressed PTX entries: DIR holds `cuobjdump -xptx all BINARY` output, matched by exact uncompressed size)
   python3 tools/fatbin_registry.py build OUTDIR --llvm-bin DIR      # OUTDIR/fb<N>.spv + OUTDIR/registry.txt
 
-Registry v2 line: <sha256> <fbN.spv> <kernel>=<bca-abi> ...  (the translator's own `; bca-abi` launch ABI line).
+Registry line: <sha256> <fbN.spv> [@native=fbN.<device>.bin] <kernel>=<bca-abi> ...  (the translator's own `; bca-abi`
+launch ABI line; `--ocloc PATH [--device tgllp]` adds precompiled Intel GPU machine code per module).
 A module with any kernel the translator refuses gets NO registry line: it fails loudly at load (no partial module).
 
 Fatbin container (as laid out by nvcc; header fields read by position): file header {u32 magic 0xBA55ED50, u16 version,
@@ -116,7 +117,7 @@ def extract(binary, outdir, ptx_from=None):
           f"{sorted({r['error'] for r in recs if 'error' in r})}")
 
 
-def build(outdir, llvm_bin, spirv_max, root):
+def build(outdir, llvm_bin, spirv_max, root, ocloc=None, device="tgllp"):
     meta = json.load(open(os.path.join(outdir, "fatbins.json")))
     tr = os.path.join(root, "translator/ptx2llvm.bin")
     spvi = os.path.join(root, "build/spv_interface")
@@ -155,8 +156,20 @@ def build(outdir, llvm_bin, spirv_max, root):
                     p = subprocess.run(s, capture_output=True, text=True)
                     if p.returncode != 0:
                         err = f"{os.path.basename(s[0])}: {(p.stderr or p.stdout).strip()[:200]}"; break
+            native = ""
+            if err is None and ocloc:
+                # precompiled Iris Xe machine code (Intel's offline compiler, MIT): loaded first by the Level Zero
+                # backend; the SPIR-V stays as the fallback if the installed driver rejects the binary
+                base = os.path.join(outdir, f"fb{r['n']}.{device}")
+                env = dict(os.environ, LD_LIBRARY_PATH=os.path.join(os.path.dirname(os.path.dirname(ocloc)), "lib/x86_64-linux-gnu"))
+                p = subprocess.run([ocloc, "compile", "-spirv_input", "-file", spv, "-device", device, "-output", base,
+                                    "-output_no_suffix", "-q"], capture_output=True, text=True, env=env)
+                if p.returncode != 0 or not os.path.exists(base + ".bin"):
+                    err = f"ocloc ({device}): {(p.stderr or p.stdout).strip()[:200]}"
+                else:
+                    native = f"@native={os.path.basename(base)}.bin "
             if err is None:
-                lines.append(f"{r['sha256']} fb{r['n']}.spv " + " ".join(abis))
+                lines.append(f"{r['sha256']} fb{r['n']}.spv " + native + " ".join(abis))
             else:
                 failed.append((r["n"], err))
     open(os.path.join(outdir, "registry.txt"), "w").write("".join(l + "\n" for l in lines))
@@ -176,6 +189,8 @@ if __name__ == "__main__":
         lb = a[a.index("--llvm-bin") + 1] if "--llvm-bin" in a else "/opt/homebrew/opt/llvm/bin"
         sm = os.environ.get("SPIRV_MAX") or [l.split("=")[1].strip() for l in open(os.path.join(root, "targets/iris-xe.mk"))
                                               if l.startswith("TARGET_SPIRV_MAX")][0]
-        sys.exit(build(a[1], lb, sm, root))
+        oc = a[a.index("--ocloc") + 1] if "--ocloc" in a else None
+        dv = a[a.index("--device") + 1] if "--device" in a else "tgllp"
+        sys.exit(build(a[1], lb, sm, root, oc, dv))
     else:
         print(__doc__); sys.exit(2)
