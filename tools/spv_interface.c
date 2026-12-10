@@ -34,7 +34,12 @@ int main(int argc, char **argv) {
     i += wc;
   }
 
-  uint32_t *o = malloc((size_t)n + 4 * nv * 8 + 64);
+  /* every entry point may gain up to nv interface ids: size the output by the real entry-point count (the old fixed
+     allowance of 8 overflowed on llama.cpp modules with hundreds of kernels) */
+  size_t nep = 0;
+  for (size_t i = 5; i < nw;) { uint32_t wc = w[i] >> 16; if ((w[i] & 0xffff) == OP_ENTRY_POINT) nep++; i += wc ? wc : 1; }
+  uint32_t *o = malloc((size_t)n + 4 * nv * nep + 64);
+  if (!o) { fprintf(stderr, "spv_interface: out of memory\n"); return 2; }
   size_t on = 0, added = 0;
   memcpy(o, w, 20); on = 5;
   for (size_t i = 5; i < nw;) {
@@ -50,6 +55,7 @@ int main(int argc, char **argv) {
       for (size_t j = k; j < i + wc; j++) if (w[j] == vars[v]) { present = 1; break; }
       if (!present) { o[on++] = vars[v]; added++; }
     }
+    if (on - start > 0xffff) { fprintf(stderr, "spv_interface: OpEntryPoint would need %zu words (> 65535)\n", on - start); return 2; }
     o[start] = ((uint32_t)(on - start) << 16) | OP_ENTRY_POINT;
     i += wc;
   }

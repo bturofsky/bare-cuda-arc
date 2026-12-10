@@ -160,7 +160,8 @@ def build(outdir, llvm_bin, spirv_max, root):
             else:
                 failed.append((r["n"], err))
     open(os.path.join(outdir, "registry.txt"), "w").write("".join(l + "\n" for l in lines))
-    print(f"registry: {len(lines)} modules; refused: {len(failed)}")
+    json.dump([{"n": n, "error": e} for n, e in failed], open(os.path.join(outdir, "refused.json"), "w"), indent=1)
+    print(f"registry: {len(lines)} modules; refused: {len(failed)} (all reasons: refused.json)")
     for n, e in failed[:20]:
         print(f"  fb{n}: {e}")
     return 0
