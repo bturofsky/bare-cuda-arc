@@ -14,7 +14,7 @@ PY
 make -s cudart
 gcc -O2 -Wall -Wextra -Werror test/rt_test_win.c build/rt_test_fb1.c -o "$OUT/linux/rt_test_win" -Lhw/shim/lib -l:libcudart.so.12 -l:libcuda.so.1
 make -s shim-win
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror test/rt_test_win.c build/rt_test_fb1.c -o "$OUT/win/rt_test_win.exe" -Lhw/shim/win -l:cudart64_12.dll
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror test/rt_test_win.c build/rt_test_fb1.c -o "$OUT/win/rt_test_win.exe" -Lhw/shim/win -l:cudart64_12.dll -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 rm -f hw/shim/win/libnvcuda.a
 # AOT module for this fatbin (same bytes -> same registry key as rt_test's)
 cp fixtures/rt/rt_test_fb1.ptx "$OUT/fb1.ptx"

@@ -3,7 +3,7 @@
  "files": {
   "nvcuda.dll": {
    "bytes": 462374,
-   "sha256": "c6b8b4bf75034f12ad414fe7bbc67d9328e174cfb49948db501ab7cee7a57e3d",
+   "sha256": "de237d5cddf11920f623a5ede457218836b2bd03ccca8684b79b164da1989136",
    "provenance": "shim/libcuda_arc.c + backend_opencl.c + backend_l0.c, OpenCL.dll / ze_loader.dll loaded at run time",
    "exports": [
     "cuCtxCreate_v2",
@@ -59,13 +59,13 @@
    ]
   },
   "cudart64_12.dll": {
-   "bytes": 249847,
-   "sha256": "b42ad10d44ad9eeb7f21f4c16ddbd8513a466005895a0fda219e8c9d4d8006f8",
+   "bytes": 253240,
+   "sha256": "e598d2cb9faffa2dcbc4996eb5382004b29757352007d6c10da943cbe18018ea",
    "provenance": "shim/libcudart_arc.c (our CUDA runtime API), imports nvcuda.dll"
   },
   "shim_suite.exe": {
    "bytes": 284725,
-   "sha256": "1134da99734c4c8d2c5c99da376b5cb3aa5a22df404f9381876cd75fae6cdca6",
+   "sha256": "e41a34fa3885e1dd0987be4d40c82dedc8eab184ce582bf25b47d63c09520ab6",
    "provenance": "test/shim_suite.c against NVIDIA cuda.h, linked to nvcuda.dll",
    "imports": [
     "KERNEL32.dll",

@@ -29,6 +29,10 @@ NEXT (on the laptop, Iris Xe, OpenCL GPU device; no bb23 time needed: the RTX 80
    3d TWICE: first as-is (Level Zero), then with `set CUDA_ARC_BACKEND=opencl` (OpenCL GPU), and report both. Copy every
    stderr line starting `libcuda_arc:` — especially "SPIR-V fallback" lines (the precompiled tgllp binary was rejected)
    and any zeInit / zeModuleCreate / zeKernel* error code. A crash or hang is a result: note the last line printed.
+3f. f16 conversion fix (section 30): re-run step 2 for SET m1 and the new SET m1h (`evidence/m1h_ab_rtx8000_20261210.json`)
+   on the GPU, under both backends (default Level Zero, then `CUDA_ARC_BACKEND=opencl` for the m1_ab tool's own OpenCL
+   path: the tool always uses OpenCL — run it as-is). Pass = m1 7 BITWISE, m1h 2 BITWISE. The MinGW runtime DLLs are no
+   longer needed (statically linked); delete your copies before 3b-3e so the bundle is tested as shipped.
 4. Red control, once: corrupt one byte of any one output in a GPU record and re-run compare; it must FAIL.
 5. Report ONE five-field bus message to lane:model_adaptation-lane: per set the compare exit code and the
    BITWISE/WITHIN/DIFFER counts, the GPU device string, the driver version, and the paths of the records. Commit the

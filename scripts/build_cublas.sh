@@ -24,11 +24,11 @@ echo 'void bca_cublaslt_placeholder(void) {}' > build/cublaslt_stub.c
 gcc -O2 -shared -fPIC -Wl,-soname,libcublasLt.so.12 -o hw/shim/lib/libcublasLt.so.12 build/cublaslt_stub.c
 make -s shim-win
 x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -o hw/shim/win/cublas64_12.dll shim/libcublas_arc.c build/cublas_spv.c \
-  -Lhw/shim/win -l:cudart64_12.dll -l:nvcuda.dll
-x86_64-w64-mingw32-gcc -O2 -shared -o hw/shim/win/cublasLt64_12.dll build/cublaslt_stub.c
+  -Lhw/shim/win -l:cudart64_12.dll -l:nvcuda.dll -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+x86_64-w64-mingw32-gcc -O2 -shared -o hw/shim/win/cublasLt64_12.dll build/cublaslt_stub.c -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 rm -f hw/shim/win/libnvcuda.a
 gcc -O2 -Wall -Wextra -Werror test/cublas_test.c -o build/cublas_test_arc -Lhw/shim/lib -l:libcublas.so.12 -l:libcudart.so.12 -l:libcuda.so.1 -lm
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror test/cublas_test.c -o hw/shim/win/cublas_test.exe -Lhw/shim/win -l:cublas64_12.dll -l:cudart64_12.dll
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror test/cublas_test.c -o hw/shim/win/cublas_test.exe -Lhw/shim/win -l:cublas64_12.dll -l:cudart64_12.dll -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 echo built: hw/shim/lib/libcublas.so.12 hw/shim/win/cublas64_12.dll hw/shim/win/cublas_test.exe build/cublas_test_arc
 python3 - <<'PY'
 import hashlib, json, os

@@ -662,3 +662,25 @@ The first build reported 50/139 only because of the spv_interface bug.
   pointers in `zeCommandListAppendMemoryCopy`; whether ocloc 26.05's tgllp binary loads on driver 32.0.101.7085 (else
   the SPIR-V fallback line appears); fills are host-synchronous on L0 (pattern lifetime); allocations above
   `maxMemAllocSize` are refused (OUT_OF_MEMORY), which may matter for large llama.cpp buffers.
+
+## 30. 2026-12-10 — Iris Xe GPU gate results (laptop) + exact f16 conversions
+
+**GPU gate (laptop, Intel Iris Xe, driver 32.0.101.7085, OpenCL GPU device; records `evidence/*_irisxe_gpu_20261210.json`,
+`hw/rt/win/rt_test_win_gpu.txt`, laptop commits 6369bc4 + 6beef9b merged in 6f247a9):** bitwise vs the RTX 8000 on the GPU
+itself — m2 (2), m2b (2 + trap flag 3), m2c (5 bitwise + 7 within bounds), m4 (3 + 2 within), m5 (6), printf (identical,
+1 documented hh line); driver API shim_suite PASS with the section-12 hashes; runtime rt_test_win PASS (identical to the
+RTX 8000, name aside); cuBLAS 10/10 within bound (red 8/10, refusal 15). Red control: one corrupted hash -> compare fails.
+**One defect: m1 `k_cvt` DIFFER** — on the Iris Xe GPU the PTX pair cvt.rn.f16.f32 -> cvt.f32.f16 came back as the input
+(99,919 / 100,003 words): the driver skipped the half rounding of LLVM `fptrunc float -> half` / `fpext`. Same family as
+today's torch-XPU half-cast failures on this device.
+
+**Fix (translator):** f32 <-> f16 conversions no longer use the device's half conversion at all. Two integer helpers
+emitted once per module — `bca_f32_to_f16` (round to nearest even on the dropped bits, subnormals by an integer shift,
+>= 65520 -> inf, NaN -> 0x7fff) and `bca_f16_to_f32` (subnormal = m * 2^-24, always a normal float, so no denormal
+flushing can interfere; any half NaN -> 0x7fffffff, NVIDIA's canonical NaN, measured). New fixture **m1h**: all 65,536
+half patterns (h2f) and 453,966 floats — both sides of every rounding boundary between consecutive halves, both signs,
+specials, 200,000 random bit patterns (f2h): **bitwise identical to the RTX 8000** on Intel's CPU runtime; m1 `k_cvt`
+(re-translated) bitwise again. Only `hw/m1/k_cvt.spv` changed among committed artifacts. **GPU re-run pending** (handoff 3f).
+
+**Windows packaging:** the laptop needed MinGW's libgcc_s_seh-1 / libwinpthread-1 next to the exes; both are now linked
+statically, every DLL/exe imports only KERNEL32, msvcrt and our own DLLs (0eed718).

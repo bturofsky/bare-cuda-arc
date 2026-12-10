@@ -336,6 +336,18 @@ for p in ["hw/shim/win/cublas64_12.dll", "hw/shim/win/cublasLt64_12.dll", "hw/sh
     assert hashlib.sha256(open(p, "rb").read()).hexdigest() == m[p]["sha256"], p
 assert hashlib.sha256(open("hw/shim/cublas_kernels.spv", "rb").read()).hexdigest() == m["build/cublas_kernels.spv"]["sha256"]
 PY
+python3 - <<'PY' && ok "m1h: f16<->f32 conversions exact in integer code: all 65,536 halves + 453,966 float rounding-boundary/special inputs bitwise vs RTX 8000; k_cvt carries no device half conversion" || bad "m1h f16 conversions"
+import hashlib, json, os, subprocess, sys
+m = json.load(open("hw/m1h/MANIFEST.json"))
+assert len(m["files"]) == 2 and all(hashlib.sha256(open("hw/m1h/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", "evidence/m1h_ab_rtx8000_20261210.json", "evidence/m1h_ab_intel_cpu_runtime_20261210.json"],
+                   capture_output=True, text=True, env=dict(os.environ, BCA_FIXTURE_SET="m1h"))
+assert r.returncode == 0 and sum(l.startswith("  BITWISE") for l in r.stdout.splitlines()) == 2, r.stdout
+a = json.load(open("evidence/m1h_ab_rtx8000_20261210.json"))
+assert a["cases"]["k_f2h"][0]["bytes"] == 2 * 453966 and a["cases"]["k_h2f"][0]["bytes"] == 4 * 65536
+ir = subprocess.run(["translator/ptx2llvm.bin", "fixtures/m1/m1_kernels.ptx", "k_cvt"], capture_output=True, text=True).stdout
+assert "@bca_f32_to_f16" in ir and "@bca_f16_to_f32" in ir and "to half" not in ir.split("define spir_kernel")[1]
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"

@@ -5,15 +5,15 @@
  },
  "hw/shim/win/cublas64_12.dll": {
   "bytes": 253592,
-  "sha256": "4e9e56573d1d62ace21e9cc175984b28ec34db5c3a5ee09947ea3f5353c9c565"
+  "sha256": "3f76af5a4fc76eca660b038444c52a870771d91f4e24f9fee40fa3d791f293e9"
  },
  "hw/shim/win/cublasLt64_12.dll": {
   "bytes": 92080,
-  "sha256": "9005a1ad95d4dad070cfe9eaf712a0247fb85c88d7285de5186382c02299770c"
+  "sha256": "6f5ba728dfc6dd7f6f43cce7ad8ed5a341238eb0dcf6c8af87a6e0925cb3bdaa"
  },
  "hw/shim/win/cublas_test.exe": {
   "bytes": 276821,
-  "sha256": "9836fc8fa8b650967bfeb6206fc2ef2f77171ad04edc8775814f278b083b56c8"
+  "sha256": "7d598d7465c13e9df3f487d9f819b3c76fa317b3f2223627ed9f0a5accfd1042"
  },
  "source": "shim/cublas_kernels.cl + shim/libcublas_arc.c + test/cublas_test.c"
 }

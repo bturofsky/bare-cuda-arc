@@ -126,8 +126,8 @@ cudart: shim/libcudart_arc.c shim/libcudart_arc.map shim
 shim-win: $(SHIM_DEP) shim/libcudart_arc.c
 	@mkdir -p hw/shim/win build/clinc
 	@ln -sfn $(CL_HEADERS) build/clinc/CL
-	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll $(SHIM_SRC) -Wl,--out-implib,hw/shim/win/libnvcuda.a
-	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -o hw/shim/win/cudart64_12.dll shim/libcudart_arc.c -Lhw/shim/win -lnvcuda
+	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll $(SHIM_SRC) -Wl,--out-implib,hw/shim/win/libnvcuda.a -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -o hw/shim/win/cudart64_12.dll shim/libcudart_arc.c -Lhw/shim/win -lnvcuda -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 # only the CL/ headers dir: -I/usr/include would pull glibc headers into the MinGW build
 CL_HEADERS ?= /usr/include/CL
 

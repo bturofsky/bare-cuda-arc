@@ -9,8 +9,8 @@
    "sha256": "d1bd9afe85dbe2aedfecea8a6486a53972aa4651cdcf1b1c7e5186745451da25"
   },
   "k_cvt.spv": {
-   "bytes": 2696,
-   "sha256": "04d5a09214a7db7c3fe17806ddfe039984a156c873fcf8d37c08841aa7dc3a34"
+   "bytes": 5432,
+   "sha256": "0f901aacc224d6709c2543fa3589bda82a72280a547fb20587f259b728a6a55f"
   },
   "k_local.spv": {
    "bytes": 10008,
