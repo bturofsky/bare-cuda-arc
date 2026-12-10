@@ -1855,6 +1855,19 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
     if (len > 0 && len < LINE_MAX && strncmp(p, ".param", 6) == 0) {
       char line[LINE_MAX];
       memcpy(line, p, len); line[len] = 0;
+      /* clang's PTX dialect qualifies pointer params: `.param .u64 .ptr [.global] .align N NAME` — the qualifiers only
+         describe what the pointer points at; drop them (nvcc never emits them, so its PTX parses as before) */
+      {
+        static const char *qual[] = {" .ptr", " .global", " .const", " .local", " .shared"};
+        for (size_t qi = 0; qi < sizeof qual / sizeof *qual; qi++)
+          for (char *q; (q = strstr(line, qual[qi])) && (q[strlen(qual[qi])] == ' ' || q[strlen(qual[qi])] == '\t');)
+            memmove(q, q + strlen(qual[qi]), strlen(q + strlen(qual[qi])) + 1);
+        char ty0[64]; int al0 = 0, used = 0;
+        if (sscanf(line, ".param %63s .align %d %n", ty0, &al0, &used) == 2 && used > 0 && strcmp(ty0, ".align") != 0) {
+          char rest[LINE_MAX]; snprintf(rest, sizeof rest, "%s", line + used);
+          snprintf(line, sizeof line, ".param %.63s %.3900s", ty0, rest);
+        }
+      }
       char t2[LINE_MAX], t3[LINE_MAX];
       int al = 0, nb = 0;
       char bn[LINE_MAX];
