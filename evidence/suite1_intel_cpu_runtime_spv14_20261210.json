@@ -19,19 +19,19 @@
   "has_cl_khr_il_program": true,
   "has_cl_intel_subgroups": true
  },
- "utc": "2026-12-10T04:48:38Z",
+ "utc": "2026-12-10T11:36:52Z",
  "build": {
   "rc": 0,
-  "log": "Compilation started\nCompilation done\nLinking started\nLinking done\nDevice build started\nOptions used by backend compiler: \nDevice build done\nremark: <unknown>:0:0: Kernel was 16-way vectorized2 gathers1 scatters\nremark: <unknown>:0:0: 122 instructions in function\nKernel \"_Z9vectorAddPKfS0_Pfi\" was successfully vectorized (16)\nDone.",
-  "spv_bytes": 1796,
-  "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
+  "log": "Compilation started\nCompilation done\nLinking started\nLinking done\nDevice build started\nOptions used by backend compiler: \nDevice build done\nremark: <unknown>:0:0: Kernel was 16-way vectorized2 gathers1 scatters\nremark: <unknown>:0:0: 133 instructions in function\nKernel \"_Z9vectorAddPKfS0_Pfi\" was successfully vectorized (16)\nDone.",
+  "spv_bytes": 1896,
+  "sha256": "c5a5312195f6f8f663ff9393766fedb757d352314ade33779bf3d921b6fcc316"
  },
  "pass_launch": {
   "n": 1000003,
   "groups": 3907,
   "wg": 256,
   "mismatches": 0,
-  "gpu_ms": 0.506219
+  "gpu_ms": 0.480381
  },
  "R1_corrupt_one": {
   "mismatches": 1
@@ -40,15 +40,16 @@
   "mismatches": 499968
  },
  "R3_truncated_spv": {
-  "build_rc": 0,
-  "kernel_rc": -46,
+  "build_rc": "process exit -6",
+  "kernel_rc": null,
   "rejected": true,
-  "stage": "kernel",
+  "stage": "process",
+  "stderr_tail": "InvalidWordCount:  WordCount exceeds remaining input stream size: expected size = 12 bytes, remaining size = 8 bytes\nlibc++abi: Pure virtual function called!\n",
   "control_intact_accepted": true
  },
  "R4_prefix_artifact": {
   "mismatches": 499968,
-  "sha256": "7c97a213a8b59c491be60129d50fc070befcdeaceba2a1fc858006ab6a8d91d0"
+  "sha256": "69a41eeb5c085be66d77f0272f6a85d75236204e915e9d39a6354d81c88268a6"
  },
  "receipts_valid": true,
  "device_type": "cpu",

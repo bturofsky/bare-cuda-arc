@@ -255,7 +255,8 @@ m = json.load(open("hw/m2c/MANIFEST.json"))
 assert len(m["files"]) == 6 and all(hashlib.sha256(open("hw/m2c/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
 r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", "evidence/m2c_ab_rtx8000_20261210.json",
                     "evidence/m2c_ab_intel_cpu_runtime_20261210.json"], capture_output=True, text=True)
-assert r.returncode == 0 and r.stdout.count("BITWISE") == 5 and r.stdout.count("WITHIN ") == 7, r.stdout
+lines = r.stdout.splitlines()
+assert r.returncode == 0 and sum(l.startswith("  BITWISE") for l in lines) == 5 and sum(l.startswith("  WITHIN") for l in lines) == 7, r.stdout
 PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
