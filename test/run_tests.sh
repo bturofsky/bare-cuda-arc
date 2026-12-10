@@ -213,6 +213,18 @@ assert s["R4_prefix_artifact"]["mismatches"] > 0 and s["R4_prefix_artifact"]["sh
 r = json.load(open("evidence/suites_intel_cpu_runtime_spv14_20261210.json"))
 assert len(r["suites"]) == 13 and all(x["ok"] for x in r["suites"].values()) and r["passed"] == 13
 PY
+python3 - <<'PY' && ok "Iris Xe GPU record: A/B 12/12 bitwise vs RTX 8000 at 971715e and de726db, 13/13 suites, suite 1 PASS with R3 control + R4 red (evidence/)" || bad "Iris Xe GPU evidence"
+import json
+ref = json.load(open("evidence/ab_rtx8000_20261210.json"))["cases"]
+for tag in ("971715e", "de726db"):
+    a = json.load(open(f"evidence/ab_iris_xe_gpu_{tag}_20261210.json"))
+    assert "Iris" in a["device"] and len(ref) == 12 and all(a["cases"][k]["sha256"] == ref[k]["sha256"] for k in ref)
+    s = json.load(open(f"evidence/suites_iris_xe_gpu_{tag}_20261210.json"))
+    assert len(s["suites"]) == 13 and all(v["ok"] for v in s["suites"].values())
+d = json.load(open("evidence/suite1_l0_iris_xe_gpu_de726db_20261210.json"))
+assert d["verdict"].startswith("PASS") and "GPU" in d["verdict"] and d["pass_launch"]["mismatches"] == 0
+assert d["R3_truncated_spv"]["rejected"] and d["R3_truncated_spv"]["control_intact_accepted"] and d["R4_prefix_artifact"]["mismatches"] > 0
+PY
 python3 - <<'PY' && ok "Windows build: nvcuda.dll (37 exports, OpenCL loaded at run time) + shim_suite.exe linked to nvcuda.dll; MANIFEST sha256 matches" || bad "Windows shim bundle (hw/shim/win)"
 import hashlib, json, re
 m = json.load(open("hw/shim/win/MANIFEST.json"))["files"]

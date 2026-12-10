@@ -335,3 +335,24 @@ no longer exists; `build_iris_hw_bundle.sh` exited 1). Repaired: the patch swaps
 the pre-fix artifact must print `SUITE1 FAIL: <n>=1+ mismatches`).
 **Not yet executed on the Iris Xe:** the 1.4 artifacts and red-4 on the GPU are part of the pending laptop gate.
 
+
+## 17. 2026-12-10 — Iris Xe GPU: full parity gate GREEN (independently re-checked from committed evidence)
+
+Run on the laptop's **Intel Iris Xe** (i5-1135G7, driver 32.0.101.7085, OpenCL 3.0 NEO, `CL_DEVICE_IL_VERSION`
+SPIR-V 1.0-1.5) by the Windows-side seat; raw files committed by it (08c9d52, c1c710d); every number below was
+re-derived from those files by model_adaptation-lane, not copied from its message.
+
+| Gate (GPU) | 971715e (SPIR-V 1.0/1.1) | de726db (SPIR-V 1.4, cap 1.5) |
+|---|---|---|
+| bitwise A/B vs the Quadro RTX 8000 record (12 cases incl. SGEMM 512^3) | **12/12 identical** | **12/12 identical** |
+| on-device suites (`cl_suites.py --device gpu`) | 13/13 PASS | 13/13 PASS |
+| perf gate, translated vs hand-written native (device clocks) | **1.002x** | **0.999x** (Bare CUDA Metal: 1.446x) |
+| suite 1, N = 1,000,003 over 3,907 groups | — | 0 mismatches; R1 = 1; R2 = 499,968; R3 rejected at kernel creation (-46) with the intact-module control accepted; **R4 pre-fix = 499,968 mismatches** |
+
+Files: `evidence/{ab,suites}_iris_xe_gpu_{971715e,de726db}_20261210.json`,
+`evidence/suite1_l0_iris_xe_gpu_de726db_20261210.json` (despite the name, this is the OpenCL `cl_host.py` record),
+`evidence/receipts_iris_xe_gpu_de726db_20261210.jsonl`. The Iris Xe driver, like Intel's CPU runtime, builds a
+truncated 1.4 module and refuses only at kernel creation, so the section-16 R3 widening was required on the GPU too.
+**Relayed, no committed file (attributed to the Windows seat, msgs 642d884e / d69631f3):** `run_shim_suite.cmd gpu`
+-> `SHIM SUITE: PASS`, the same five output hashes as the RTX 8000 (the unmodified CUDA program through
+`nvcuda.dll`); `scripts/verify_arc.sh` Level Zero suite 1 GREEN with red-1..red-4 detected (red-4: 488 mismatches).
