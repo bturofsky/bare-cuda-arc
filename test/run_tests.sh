@@ -28,6 +28,7 @@ hr "translator: PTX -> LLVM IR (spir64)"
 ./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > build/va.ll 2>/dev/null
 check "fixture PTX translates (exit 0)" $?
 "$OPTB" -O2 -disable-output build/va.ll 2>/dev/null
+echo "  [debug] OPTB=$OPTB rc=$?" >&2
 check "emitted IR passes opt verification" $?
 "$OPTB" -O2 -o build/va.opt.ll build/va.ll 2>/dev/null
 check "opt -O2 pipeline runs" $?
