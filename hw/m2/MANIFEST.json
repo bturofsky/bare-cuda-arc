@@ -5,12 +5,12 @@
  "ptx_sha256": "27e42d7d59b235eda737b47b6ba91c95d7d0fda721c85d5809be696e3d01c919",
  "files": {
   "k_dynsmem.spv": {
-   "bytes": 2828,
-   "sha256": "726cc5df25c6e58640c4534b95d4b5333a001313e6654201183bce79645d9b54"
+   "bytes": 2916,
+   "sha256": "e603933a028acd020c3a660e93ffbf5cbfd4aaf28825bb263a98359747a48998"
   },
   "k_generic_smem.spv": {
-   "bytes": 4076,
-   "sha256": "8245e62a66133d199166bd95011c149e3c21690ae17fefb9a756da0ef6fd50d8"
+   "bytes": 4236,
+   "sha256": "f93307522e6d34f5f7c33823295f60d1d45c4984ad5eeababbe20a5b0460da95"
   }
  }
 }

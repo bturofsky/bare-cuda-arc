@@ -433,3 +433,25 @@ Update (same day): the host formatter is now C — `shim/bca_printf.c` (+ `bca_p
 `make build/bca_printf`), the Python prototype removed. Re-run on bb23: Intel output == the RTX 8000's printf output
 byte for byte (same single documented hh line). The C file links into libcuda_arc / nvcuda.dll next.
 
+
+## 22. 2026-12-10 — milestone 2c: fast-math semantics exactly, bit ops, warp vote; llama.cpp 66% translated
+
+`.ftz` (handled centrally: strip it, flush every f32 input and output subnormal to a signed zero) — exact for
+add/sub/mul/fma/min/max/abs/neg/setp/cvt. NVIDIA float specifics reproduced: min/max NaN rule (NaN -> the other operand,
+both NaN -> 0x7fffffff) and -0 < +0; **every float arithmetic NaN result canonicalised to NVIDIA's 0x7fffffff** (Intel
+returns 0x7fc00000 — the only difference the first k_ftz run showed). Exact integer/bit ops: prmt (default mode),
+dp4a (s/u), popc/clz (32/64), bfe.u32/s32, bfi.b64 and mul.hi.u64/s64 without i128 (SPIR-V has none), mul.wide.u16,
+neg.s64. Warp ops (full mask only): bar.warp.sync -> sub_group_barrier, vote ballot/all/any -> sub-group ballot/all/
+any. Packed vector movs incl. cuda_fp16's bare-named inline-asm registers (`low`, `high`). Unordered float compares
+(equ/neu/ltu/leu/gtu/geu/num/nan) and a **bug fix: PTX `setp.ne.f32` is ordered (`one`), it was lowered as `une`**.
+Approximate math (ex2/lg2/div/rcp/sqrt/rsqrt/sin/cos/tanh .approx) -> target builtins: NOT bitwise by nature
+(NVIDIA's approximations are undocumented); checked against NVIDIA's documented bounds instead.
+**A/B** (`BCA_FIXTURE_SET=m2c`, nvcc --use_fast_math): k_ftz, k_bits, k_warp, k_half2, k_cmp — **5/5 bitwise
+identical vs the Quadro RTX 8000** on inputs seeded with NaN, +-inf, +-0, subnormals, +-FLT_MIN; k_approx max diff vs
+NVIDIA: exp2 1.5e-7 rel, log2 1.8e-7 abs, fdividef 1.3e-7 rel, rsqrt 1.2e-7 rel, sin 6.3e-7 abs, cos 3.9e-7 abs, tanh
+1.0e-5 rel (NVIDIA's own tanh.approx is ~2^-11). NaN canonicalisation re-generated every float kernel's SPIR-V: all
+records re-verified bitwise (12-case A/B, m1, m2, m2b, printf, shim, suite 1 with R1-R4, 13/13 suites).
+**Cost, measured:** perf gate (translated vs hand-written vectorAdd, CPU runtime) 1.045x -> 1.285x (gate 2.0) from the
+NaN canonicalisation + vectorisers off. llama.cpp ggml-cuda: **4,718 of 7,112 kernels (66%), 51 modules complete**
+(`evidence/ggml_cuda_survey_m2c_20261210.json`). Next: tensor cores (ldmatrix/mma), half2 arithmetic (f16x2),
+bar.red.or.pred, add.rz.

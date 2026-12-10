@@ -331,6 +331,13 @@ static int ftz_flush(ctx *c, int v) {
          t0, v, t0 + 1, t0, t0 + 2, t0 + 1, t0 + 3, t0, t0 + 4, t0 + 2, t0 + 3, t0, t0 + 5, t0 + 4);
   return t0 + 5;
 }
+/* NVIDIA float arithmetic returns its canonical NaN 0x7fffffff (Intel's default quiet NaN is 0x7fc00000) */
+static int nan_canon(ctx *c, int v) {
+  int u = c->tmp++, k = c->tmp++, r = c->tmp++;
+  sb_put(&c->out, "  %%t%d = fcmp uno float %%t%d, %%t%d\n  %%t%d = bitcast i32 2147483647 to float\n"
+         "  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n", u, v, v, k, r, u, k, v);
+  return r;
+}
 static int get_val(ctx *c, const char *o, const char *want) {
   int v = get_val_core(c, o, want);
   if (v >= 0 && c->ftz && !strcmp(want, "float")) v = ftz_flush(c, v);
@@ -698,6 +705,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       int b = get_val(c, o3, ty); CK(b);
       int r = c->tmp++;
       sb_put(&c->out, "  %%t%d = %s %s %%t%d, %%t%d\n", r, bin[i].llvm, ty, a, b);
+      if (!strcmp(ty, "float")) r = nan_canon(c, r);
       CK(put_val(c, o1, ty, r));
       return 0;
     }
@@ -729,12 +737,37 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     CK(put_val(c, o1, "i32", t + 14));
     return 0;
   }
+  if (!strcmp(op, "bfi.b64")) {
+    /* bfi.b64 d, a, b, pos, len (pos/len low 8 bits): SPIR-V has no i128, so clamp shifts and select edge cases */
+    if (ntok < 6) { snprintf(c->fail, sizeof(c->fail), "bfi.b64 operand count"); return 2; }
+    int a = get_val(c, o2, "i64"); CK(a);
+    int b = get_val(c, o3, "i64"); CK(b);
+    int ps = get_val(c, o4, "i32"); CK(ps);
+    int ln = get_val(c, tok[5], "i32"); CK(ln);
+    int t0 = c->tmp; c->tmp += 20;
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 255\n  %%t%d = and i32 %%t%d, 255\n  %%t%d = zext i32 %%t%d to i64\n"
+           "  %%t%d = zext i32 %%t%d to i64\n", t0, ps, t0 + 1, ln, t0 + 2, t0, t0 + 3, t0 + 1);
+    /* mask = len >= 64 ? ~0 : (1 << len) - 1 ; shift amounts clamped to 63 before use */
+    sb_put(&c->out, "  %%t%d = icmp uge i64 %%t%d, 64\n  %%t%d = select i1 %%t%d, i64 0, i64 %%t%d\n  %%t%d = shl i64 1, %%t%d\n"
+           "  %%t%d = sub i64 %%t%d, 1\n  %%t%d = select i1 %%t%d, i64 -1, i64 %%t%d\n",
+           t0 + 4, t0 + 3, t0 + 5, t0 + 4, t0 + 3, t0 + 6, t0 + 5, t0 + 7, t0 + 6, t0 + 8, t0 + 4, t0 + 7);
+    sb_put(&c->out, "  %%t%d = icmp uge i64 %%t%d, 64\n  %%t%d = select i1 %%t%d, i64 0, i64 %%t%d\n"
+           "  %%t%d = shl i64 %%t%d, %%t%d\n  %%t%d = select i1 %%t%d, i64 0, i64 %%t%d\n"
+           "  %%t%d = and i64 %%t%d, %%t%d\n  %%t%d = shl i64 %%t%d, %%t%d\n  %%t%d = select i1 %%t%d, i64 0, i64 %%t%d\n",
+           t0 + 9, t0 + 2, t0 + 10, t0 + 9, t0 + 2, t0 + 11, t0 + 8, t0 + 10, t0 + 12, t0 + 9, t0 + 11,
+           t0 + 13, a, t0 + 8, t0 + 14, t0 + 13, t0 + 10, t0 + 15, t0 + 9, t0 + 14);
+    sb_put(&c->out, "  %%t%d = xor i64 %%t%d, -1\n  %%t%d = and i64 %%t%d, %%t%d\n  %%t%d = or i64 %%t%d, %%t%d\n",
+           t0 + 16, t0 + 12, t0 + 17, b, t0 + 16, t0 + 18, t0 + 17, t0 + 15);
+    CK(put_val(c, o1, "i64", t0 + 18));
+    return 0;
+  }
   if (!strcmp(op, "fma.rn.f32") || !strcmp(op, "mad.f32") || !strcmp(op, "mad.rn.f32")) {
     int a = get_val(c, o2, "float"); CK(a);
     int b = get_val(c, o3, "float"); CK(b);
     int cc = get_val(c, o4, "float"); CK(cc);
     int r = c->tmp++; c->uses_fma = 1;
     sb_put(&c->out, "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float %%t%d)\n", r, a, b, cc);
+    r = nan_canon(c, r);
     CK(put_val(c, o1, "float", r));
     return 0;
   }
@@ -897,6 +930,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       int r = c->tmp++; c->uses_intr |= ap[i].bit;
       const char *sp = strchr(ap[i].call, ' ');
       sb_put(&c->out, "  %%t%d = call %sfloat %s(float %%t%d)\n", r, sp ? "spir_func " : "", sp ? sp + 1 : ap[i].call, a);
+      r = nan_canon(c, r);
       CK(put_val(c, o1, "float", r));
       return 0;
     }
@@ -906,6 +940,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     if (op[0] == 'r') { a = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i32 1065353216 to float\n", a); b = get_val(c, o2, "float"); CK(b); }
     else { a = get_val(c, o2, "float"); CK(a); b = get_val(c, o3, "float"); CK(b); }
     int r = c->tmp++; sb_put(&c->out, "  %%t%d = fdiv float %%t%d, %%t%d\n", r, a, b);
+    r = nan_canon(c, r);
     CK(put_val(c, o1, "float", r));
     return 0;
   }
@@ -1001,13 +1036,30 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     return 0;
   }
   if (!strcmp(op, "mul.hi.u64") || !strcmp(op, "mul.hi.s64")) {
-    const char *ext = op[7] == 's' ? "sext" : "zext";
+    /* high 64 bits of a 64x64 product from 32-bit halves (SPIR-V has no i128); signed: subtract the sign terms */
+    int sg = op[7] == 's';
     int a = get_val(c, o2, "i64"); CK(a);
     int b = get_val(c, o3, "i64"); CK(b);
-    int t0 = c->tmp; c->tmp += 5;
-    sb_put(&c->out, "  %%t%d = %s i64 %%t%d to i128\n  %%t%d = %s i64 %%t%d to i128\n  %%t%d = mul i128 %%t%d, %%t%d\n"
-           "  %%t%d = lshr i128 %%t%d, 64\n  %%t%d = trunc i128 %%t%d to i64\n", t0, ext, a, t0 + 1, ext, b, t0 + 2, t0, t0 + 1, t0 + 3, t0 + 2, t0 + 4, t0 + 3);
-    CK(put_val(c, o1, "i64", t0 + 4));
+    int t0 = c->tmp; c->tmp += 24;
+    sb_put(&c->out, "  %%t%d = and i64 %%t%d, 4294967295\n  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = and i64 %%t%d, 4294967295\n"
+           "  %%t%d = lshr i64 %%t%d, 32\n", t0, a, t0 + 1, a, t0 + 2, b, t0 + 3, b);
+    sb_put(&c->out, "  %%t%d = mul i64 %%t%d, %%t%d\n  %%t%d = mul i64 %%t%d, %%t%d\n  %%t%d = mul i64 %%t%d, %%t%d\n"
+           "  %%t%d = mul i64 %%t%d, %%t%d\n", t0 + 4, t0, t0 + 2, t0 + 5, t0, t0 + 3, t0 + 6, t0 + 1, t0 + 2, t0 + 7, t0 + 1, t0 + 3);
+    sb_put(&c->out, "  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = and i64 %%t%d, 4294967295\n  %%t%d = and i64 %%t%d, 4294967295\n"
+           "  %%t%d = add i64 %%t%d, %%t%d\n  %%t%d = add i64 %%t%d, %%t%d\n  %%t%d = lshr i64 %%t%d, 32\n",
+           t0 + 8, t0 + 4, t0 + 9, t0 + 5, t0 + 10, t0 + 6, t0 + 11, t0 + 8, t0 + 9, t0 + 12, t0 + 11, t0 + 10, t0 + 13, t0 + 12);
+    sb_put(&c->out, "  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = add i64 %%t%d, %%t%d\n"
+           "  %%t%d = add i64 %%t%d, %%t%d\n  %%t%d = add i64 %%t%d, %%t%d\n",
+           t0 + 14, t0 + 5, t0 + 15, t0 + 6, t0 + 16, t0 + 7, t0 + 14, t0 + 17, t0 + 16, t0 + 15, t0 + 18, t0 + 17, t0 + 13);
+    int res = t0 + 18;
+    if (sg) {
+      sb_put(&c->out, "  %%t%d = icmp slt i64 %%t%d, 0\n  %%t%d = select i1 %%t%d, i64 %%t%d, i64 0\n"
+             "  %%t%d = icmp slt i64 %%t%d, 0\n  %%t%d = select i1 %%t%d, i64 %%t%d, i64 0\n"
+             "  %%t%d = sub i64 %%t%d, %%t%d\n  %%t%d = sub i64 %%t%d, %%t%d\n",
+             t0 + 19, a, t0 + 20, t0 + 19, b, t0 + 21, b, t0 + 22, t0 + 21, a, t0 + 23, t0 + 18, t0 + 20, t0 + 24, t0 + 23, t0 + 22);
+      c->tmp = t0 + 25; res = t0 + 24;
+    }
+    CK(put_val(c, o1, "i64", res));
     return 0;
   }
   /* ---- warp-level: full mask only (one CUDA warp = one 32-wide sub-group) -------------------------------------- */
@@ -1051,8 +1103,18 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     int is_f = ty && !strcmp(ty, "float");
     int is_u = strstr(op, ".u32") || strstr(op, ".u64");
     const char *cmp = NULL;
-    if (strstr(op, ".eq.")) cmp = is_f ? "oeq" : "eq";
-    else if (strstr(op, ".ne.")) cmp = is_f ? "une" : "ne";
+    /* PTX float compares: eq/ne/lt/le/gt/ge are ORDERED (false if either is NaN — so ne is "one", not "une");
+       the u-suffixed forms are unordered; num/nan test orderedness */
+    if (is_f && strstr(op, ".equ.")) cmp = "ueq";
+    else if (is_f && strstr(op, ".neu.")) cmp = "une";
+    else if (is_f && strstr(op, ".ltu.")) cmp = "ult";
+    else if (is_f && strstr(op, ".leu.")) cmp = "ule";
+    else if (is_f && strstr(op, ".gtu.")) cmp = "ugt";
+    else if (is_f && strstr(op, ".geu.")) cmp = "uge";
+    else if (is_f && strstr(op, ".num.")) cmp = "ord";
+    else if (is_f && strstr(op, ".nan.")) cmp = "uno";
+    else if (strstr(op, ".eq.")) cmp = is_f ? "oeq" : "eq";
+    else if (strstr(op, ".ne.")) cmp = is_f ? "one" : "ne";
     else if (strstr(op, ".lt.")) cmp = is_f ? "olt" : is_u ? "ult" : "slt";
     else if (strstr(op, ".le.")) cmp = is_f ? "ole" : is_u ? "ule" : "sle";
     else if (strstr(op, ".gt.")) cmp = is_f ? "ogt" : is_u ? "ugt" : "sgt";

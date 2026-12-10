@@ -1,0 +1,32 @@
+{
+ "target": "iris-xe",
+ "spirv_max": "1.5",
+ "source": "fixtures/m2c/m2c_kernels.ptx",
+ "ptx_sha256": "25b84b15b14130216bdbea0ecbf4848711cfca38adacb117658af3d98118d342",
+ "files": {
+  "k_approx.spv": {
+   "bytes": 5348,
+   "sha256": "3baeb1cfb6ded62ae30421fc2a1705d20f31835f94128460e6207fb06a32f726"
+  },
+  "k_bits.spv": {
+   "bytes": 7840,
+   "sha256": "6caae31eb8117ca4b8ffc189d77108dee9f89b915286737adf43a6652b76580b"
+  },
+  "k_cmp.spv": {
+   "bytes": 4148,
+   "sha256": "233519cb146d8f8879a40a75965585a650f1a6f7ca4fcaee86d357a505f9ac79"
+  },
+  "k_ftz.spv": {
+   "bytes": 8244,
+   "sha256": "7b1311224fa2070e87d93d5288e49bc6a810b82825c096408bdc9f554f244c99"
+  },
+  "k_half2.spv": {
+   "bytes": 1952,
+   "sha256": "bafc6649c31d6cc98fe540c409c8a7836bf506abbb59d995731941094809dcc4"
+  },
+  "k_warp.spv": {
+   "bytes": 2604,
+   "sha256": "a0bb0069d770d2e40cf37a169ab0cc1f41ffe41701f9c4f577cb63f8b84711a0"
+  }
+ }
+}

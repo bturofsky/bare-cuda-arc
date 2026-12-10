@@ -4,13 +4,13 @@
  "kernel": "_Z9vectorAddPKfS0_Pfi",
  "files": {
   "vectorAdd.spv": {
-   "bytes": 1796,
-   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27",
+   "bytes": 1896,
+   "sha256": "c5a5312195f6f8f663ff9393766fedb757d352314ade33779bf3d921b6fcc316",
    "provenance": "translator HEAD (tid.x -> get_local_id)"
   },
   "vectorAdd_prefix.spv": {
-   "bytes": 1796,
-   "sha256": "7c97a213a8b59c491be60129d50fc070befcdeaceba2a1fc858006ab6a8d91d0",
+   "bytes": 1896,
+   "sha256": "69a41eeb5c085be66d77f0272f6a85d75236204e915e9d39a6354d81c88268a6",
    "provenance": "translator HEAD with ONLY tid.x reverted to the global id \u2014 must FAIL multi-group (R4)"
   }
  }

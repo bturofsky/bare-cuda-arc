@@ -1,0 +1,44 @@
+{
+ "set": "m2c",
+ "backend": "cuda",
+ "device": "Quadro RTX 8000",
+ "ptx_sha256": "25b84b15b14130216bdbea0ecbf4848711cfca38adacb117658af3d98118d342",
+ "cases": {
+  "k_ftz": [
+   {
+    "bytes": 65536,
+    "sha256": "d1baffc6d4843c8e7a7025dcd04a26dc08f83000d0a51bb72b20340a7def162e"
+   }
+  ],
+  "k_bits": [
+   {
+    "bytes": 131072,
+    "sha256": "ca58fecc3be10557922cee266a19ae940737ef4185844cde59399eb1b1f98dff"
+   }
+  ],
+  "k_warp": [
+   {
+    "bytes": 16384,
+    "sha256": "7dcc099bc1b07122a3e550f1a6cfaf24052f8c81feb5c4be001a0102ef13c76f"
+   }
+  ],
+  "k_half2": [
+   {
+    "bytes": 16384,
+    "sha256": "b16ab08d53eab83d83179ba441ed1e0b2585eb60e4e70a71824172c5b27686a6"
+   }
+  ],
+  "k_cmp": [
+   {
+    "bytes": 16384,
+    "sha256": "6e5284dbc2b9afc801e9d892b0007d3c61914ca7e6d1674737ce81dc111ef649"
+   }
+  ],
+  "k_approx": [
+   {
+    "bytes": 114688,
+    "sha256": "04f914a8e4e7409e5194048c4646c7c75a81f5b4b49614e3687f663cba0db72f"
+   }
+  ]
+ }
+}

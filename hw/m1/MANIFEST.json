@@ -9,16 +9,16 @@
    "sha256": "d1bd9afe85dbe2aedfecea8a6486a53972aa4651cdcf1b1c7e5186745451da25"
   },
   "k_cvt.spv": {
-   "bytes": 2588,
-   "sha256": "b49885379e38d177e113a6ff722fac5f8694425cf753840d4c0c14dc2399ba73"
+   "bytes": 2696,
+   "sha256": "04d5a09214a7db7c3fe17806ddfe039984a156c873fcf8d37c08841aa7dc3a34"
   },
   "k_local.spv": {
-   "bytes": 8764,
-   "sha256": "20f71ebdcee820dc841a3ee4e3910a312ee10b192804adaee42f66f68bfd35db"
+   "bytes": 10008,
+   "sha256": "8c2acc62fcc5eb76160e3ad931ba986b4fd37d3efc0a2eb5ff9e40d2ea91ed17"
   },
   "k_struct.spv": {
-   "bytes": 3824,
-   "sha256": "f1094a0ce1589cf5e00f41ba01a3b61b321385046dd1af142fdf8e61d74904d7"
+   "bytes": 4008,
+   "sha256": "a3e3560fa9a8ee5d9e1eddbe870319c2eaff966830d167b172c0471f49293faa"
   }
  }
 }

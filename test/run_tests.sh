@@ -248,6 +248,15 @@ open("build/m2b_badcall.ptx", "w").write(bad)
 r = subprocess.run(["./translator/ptx2llvm.bin", "build/m2b_badcall.ptx", "k_trap"], capture_output=True, text=True)
 assert r.returncode == 2 and "only vprintf" in r.stderr, r.stderr[-200:]
 PY
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh m2c k_ftz k_bits k_warp k_half2 k_cmp k_approx >/dev/null 2>&1 && ok "nvcc --use_fast_math m2c fixtures (ftz, min/max, prmt, dp4a, popc/clz, bfe, mul.hi, warp vote/sync, half2 movs, compares, approx) translate" || bad "m2c fixture build"
+python3 - <<'PY' && ok "m2c: 5/5 exact kernels bitwise vs RTX 8000 (incl. NaN/subnormal/+-0 inputs); 7 approx functions within NVIDIA's documented bounds" || bad "m2c evidence"
+import hashlib, json, subprocess, sys
+m = json.load(open("hw/m2c/MANIFEST.json"))
+assert len(m["files"]) == 6 and all(hashlib.sha256(open("hw/m2c/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", "evidence/m2c_ab_rtx8000_20261210.json",
+                    "evidence/m2c_ab_intel_cpu_runtime_20261210.json"], capture_output=True, text=True)
+assert r.returncode == 0 and r.stdout.count("BITWISE") == 5 and r.stdout.count("WITHIN ") == 7, r.stdout
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"

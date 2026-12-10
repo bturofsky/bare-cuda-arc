@@ -24,6 +24,25 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m2c":
+        r = random.Random(11); n = 4096
+        sp = [1e-39, -1e-40, 1.4e-45, -1.4e-45, 0.0, -0.0, float("nan"), float("inf"), -float("inf"),
+              1.1754944e-38, -1.1754944e-38, 3.0, -2.5, 1e30, -1e-30]
+        def fl(seed):
+            rr = random.Random(seed)
+            return struct.pack(f"<{n}f", *[sp[k % len(sp)] if k % 3 == 0 else rr.uniform(-1e3, 1e3) for k in range(n)])
+        u32 = lambda seed: struct.pack(f"<{n}I", *[random.Random(seed * 7919 + k).getrandbits(32) for k in range(n)])
+        g = ((n + 255) // 256, 1)
+        return [("k_ftz", [("out", 16 * n), ("in", fl(1)), ("in", fl(2)), ("in", fl(3)), ("i32", n)], g, (256, 1), 0),
+                ("k_bits", [("out", 32 * n), ("in", u32(4)), ("in", u32(5)), ("in", u32(6)), ("i32", n)], g, (256, 1), 0),
+                ("k_warp", [("out", 4 * n), ("in", struct.pack(f"<{n}i", *[r.choice([0, -3, 5, 1500, 7, 0, 2]) for _ in range(n)])),
+                            ("i32", n)], g, (256, 1), 0),
+                ("k_half2", [("out", 4 * n), ("in", struct.pack(f"<{2 * n}H", *[r.getrandbits(16) for _ in range(2 * n)])), ("i32", n)],
+                 g, (256, 1), 0),
+                ("k_cmp", [("out", 4 * n), ("in", fl(7)), ("in", fl(8)), ("i32", n)], g, (256, 1), 0),
+                ("k_approx", [("out", 28 * n), ("in", struct.pack(f"<{n}f", *[r.uniform(-4, 4) for _ in range(n)])),
+                              ("in", struct.pack(f"<{n}f", *[r.uniform(0.5, 4) * r.choice([1, -1]) for _ in range(n)])), ("i32", n)],
+                 g, (256, 1), 0)]
     if SET == "m2b":
         r = random.Random(9)
         idx = struct.pack(f"<{N}i", *[r.randrange(1 << 20) for _ in range(N)])
@@ -188,9 +207,43 @@ def run(backend, device, out):
     return 0
 
 
+# NVIDIA documents ex2/rcp/rsqrt/div approximations by relative error, lg2 and sin/cos by ABSOLUTE error (relative
+# error is meaningless near log2(1) = 0 and the zeros of sin/cos); tanh.approx max relative error is ~2^-11.
+# Bound = NVIDIA's documented bound with margin for our side's own (sub-ulp) error. ("rel"|"abs", bound)
+APPROX = {"k_approx": (["exp2", "log2", "fdividef", "rsqrt", "sin", "cos", "tanh"],
+                       [("rel", 2.0 ** -20), ("abs", 2.0 ** -20), ("rel", 2.0 ** -20), ("rel", 2.0 ** -20),
+                        ("abs", 2.0 ** -19), ("abs", 2.0 ** -19), ("rel", 2.0 ** -10)])}
+
+
+def _bins(path):
+    out, b = [], open(path + ".bin", "rb").read()
+    o = 0
+    while o < len(b):
+        n = struct.unpack_from("<Q", b, o)[0]; out.append(b[o + 8: o + 8 + n]); o += 8 + n
+    return out
+
+
 def compare(a, b):
     A, B = json.load(open(a)), json.load(open(b))
     ok = True
+    if any(k in A["cases"] for k in APPROX):     # approximate math: relative error vs NVIDIA per function, not bitwise
+        ra, rb, names = _bins(a), _bins(b), list(A["cases"])
+        idx = 0
+        for name in names:
+            for k in range(len(A["cases"][name])):
+                if name in APPROX:
+                    fn, bound = APPROX[name]
+                    xa = struct.unpack(f"<{len(ra[idx]) // 4}f", ra[idx]); xb = struct.unpack(f"<{len(rb[idx]) // 4}f", rb[idx])
+                    for c in range(len(fn)):
+                        kind, bnd = bound[c]
+                        worst = max((abs(p - q) / max(abs(p), 1e-30)) if kind == "rel" else abs(p - q)
+                                    for p, q in zip(xa[c::len(fn)], xb[c::len(fn)]))
+                        good = worst <= bnd; ok &= good
+                        print(f"  {'WITHIN ' if good else 'EXCEEDS'} {name}.{fn[c]:9s} max {kind} diff vs NVIDIA {worst:.3e} (bound {bnd:.1e})")
+                idx += 1
+        A = dict(A); B = dict(B)
+        A["cases"] = {k: v for k, v in A["cases"].items() if k not in APPROX}
+        B["cases"] = {k: v for k, v in B["cases"].items() if k not in APPROX}
     print(f"A = {A['backend']} {A['device'].strip()}\nB = {B['backend']} {B['device'].strip()}")
     for name in A["cases"]:
         for k, (x, y) in enumerate(zip(A["cases"][name], B["cases"].get(name, []))):
