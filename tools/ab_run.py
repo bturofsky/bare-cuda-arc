@@ -5,6 +5,7 @@ the PTX itself, via libcuda) and on an Intel OpenCL device (the translated SPIR-
   python tools/ab_run.py run --backend cuda   --out nv.json         # on the NVIDIA host (e.g. RTX 8000)
   python tools/ab_run.py run --backend opencl --device gpu|cpu --out intel.json
   python tools/ab_run.py compare nv.json intel.json                # exit 0 only if every case is bitwise equal
+  python tools/ab_run.py verify intel.json --against evidence/ab_rtx8000_20261210.json   # sha256 vs a record
 
 Inputs are generated deterministically from per-case seeds (non-integer random floats, so rounding and evaluation
 order would show), so both sides compute on identical bits. Each case records sha256 of the raw output bytes.
@@ -217,6 +218,21 @@ def compare(a_path, b_path):
     return 0 if ok else 1
 
 
+def verify(run_path, ref_path):
+    """Compare a run's per-case sha256 against a recorded reference (e.g. evidence/ab_rtx8000_20261210.json)."""
+    R, F = json.load(open(run_path)), json.load(open(ref_path))
+    ok = True
+    print(f"run = {R['backend']} on {R['device'].strip()}\nref = {F['backend']} on {F['device'].strip()} ({ref_path})")
+    for name, rf_ in F["cases"].items():
+        rr = R["cases"].get(name)
+        same = rr is not None and rr["sha256"] == rf_["sha256"] and rr["bytes"] == rf_["bytes"]
+        ok &= same
+        print(f"  {'BITWISE' if same else 'DIFFER '} {name:14s} {rf_['bytes'] // 4:8d} words  sha256:16 "
+              f"{(rr or {}).get('sha256', '-')[:16]} / {rf_['sha256'][:16]}")
+    print("ALL BITWISE IDENTICAL TO THE REFERENCE" if ok else "NOT IDENTICAL")
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser()
@@ -224,5 +240,7 @@ if __name__ == "__main__":
     r = sub.add_parser("run"); r.add_argument("--backend", choices=["cuda", "opencl"], required=True)
     r.add_argument("--device", choices=["gpu", "cpu"], default="gpu"); r.add_argument("--out", required=True)
     c = sub.add_parser("compare"); c.add_argument("a"); c.add_argument("b")
+    v = sub.add_parser("verify"); v.add_argument("run"); v.add_argument("--against", required=True)
     a = ap.parse_args()
-    sys.exit(run(a.backend, a.device, a.out) if a.cmd == "run" else compare(a.a, a.b))
+    sys.exit(run(a.backend, a.device, a.out) if a.cmd == "run" else compare(a.a, a.b) if a.cmd == "compare"
+             else verify(a.run, a.against))
