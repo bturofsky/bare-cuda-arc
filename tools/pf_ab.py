@@ -52,8 +52,9 @@ def run_opencl(device):
     m1_ab.SET = "pf"; m1_ab.ABORT_KERNELS = {"k_printf", "k_printf_mt"}
     I = m1_ab.Intel(device)
     I.abort_bytes = 16 + (1 << 20)
-    cli = os.path.join(ROOT, "build", "bca_printf")          # the C decoder/formatter (shim/bca_printf.c)
-    subprocess.run(["make", "-s", "-C", ROOT, "build/bca_printf"], check=True)
+    cli = os.path.join(ROOT, "build", "bca_printf") + (".exe" if os.name == "nt" else "")          # the C decoder/formatter (shim/bca_printf.c)
+    if not os.path.exists(cli):
+        subprocess.run(["make", "-s", "-C", ROOT, "build/bca_printf"], check=True)
     out = b""
     for name, args, g, b in SECTIONS:
         out += f"=== {name}\n".encode()
@@ -81,8 +82,9 @@ def compare(a, b):
         else:
             fixed = b"\n".join(KNOWN_NVIDIA_HH_BUG.get(x, x) for x in la.split(b"\n"))
             same = fixed == lb
+            nbug = sum(1 for x in la.split(b"\n") if x in KNOWN_NVIDIA_HH_BUG)
             if same and fixed != la:
-                print(f"    documented NVIDIA hh-bug line(s) compared against the passed values: {sum(1 for x in la.split(b'\n') if x in KNOWN_NVIDIA_HH_BUG)}")
+                print(f"    documented NVIDIA hh-bug line(s) compared against the passed values: {nbug}")
         ok &= same
         print(f"  {'IDENTICAL' if same else 'DIFFER   '} {name}: {len(la)} / {len(lb)} bytes")
         if not same:

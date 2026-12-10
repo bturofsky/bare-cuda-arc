@@ -1,0 +1,20 @@
+{
+ "set": "m2",
+ "backend": "opencl",
+ "device": "Intel(R) Iris(R) Xe Graphics",
+ "ptx_sha256": "27e42d7d59b235eda737b47b6ba91c95d7d0fda721c85d5809be696e3d01c919",
+ "cases": {
+  "k_dynsmem": [
+   {
+    "bytes": 1564,
+    "sha256": "4d8d0ef7db7fcade80fad914ef152d8cb620895b9feeda4823a2d5d5574a44c8"
+   }
+  ],
+  "k_generic_smem": [
+   {
+    "bytes": 400012,
+    "sha256": "c8679c7362c38fad6bdf23c000c88ecc3a8709d296c140294b86cea4e628bf4c"
+   }
+  ]
+ }
+}

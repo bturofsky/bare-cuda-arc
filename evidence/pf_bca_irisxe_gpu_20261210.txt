@@ -1,0 +1,23 @@
+=== k_printf
+ints: -42 2147483647 4000000000 ee6b2800 EE6B2800 35632624000|  -42|-42  |-0042|-42|-42
+longs: 123457159370367 18364758544493091293 fedcba98765499dd 123457159370367 18364758544493091293
+short/char: -42 -1 10240 CUD
+floats: 3.141593 -2.500    1234.57 0.1       | 6.022140e+23 -1.00E-07 0.0001234 1.5E+10
+specials: inf -inf nan -0.000000e+00 9.99995e-41 0.000000
+hexfloat: 0x1.921fb6p+1 0X1.FE1858P+78 -0x1.40p+1
+strings: [literal] [      beta] [gamma ] [gam] []
+star: [    -42] [%.*f] %done
+no args at all
+=== k_printf_mt
+block 0 thread 0 value -5
+block 0 thread 1 value 2
+block 0 thread 2 value 9
+block 0 thread 3 value 16
+block 1 thread 0 value 23
+block 1 thread 1 value 30
+block 1 thread 2 value 37
+block 1 thread 3 value 44
+block 2 thread 0 value 51
+block 2 thread 1 value 58
+block 2 thread 2 value 65
+block 2 thread 3 value 72

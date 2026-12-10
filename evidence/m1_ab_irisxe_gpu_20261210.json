@@ -1,0 +1,44 @@
+{
+ "set": "m1",
+ "backend": "opencl",
+ "device": "Intel(R) Iris(R) Xe Graphics",
+ "ptx_sha256": "f5780e96a30aa3b13db9a4c0e1fa044cccb832e0b78b65e08bb677d5dd806c85",
+ "cases": {
+  "k_struct": [
+   {
+    "bytes": 400012,
+    "sha256": "950c5e13f28cf3b94e6ddc0879168cb122b7f4e38c0b8e24dde8dc5a5e701c06"
+   }
+  ],
+  "k_local": [
+   {
+    "bytes": 400012,
+    "sha256": "41c89d24cd2d421091f9356be8d8299594973ba91002655755589370ca0ed900"
+   }
+  ],
+  "k_2d": [
+   {
+    "bytes": 1200000,
+    "sha256": "5b1c304da0a4077efcb2a1ef99c21ff01ee23ad603398aacf12b333594655456"
+   }
+  ],
+  "k_cvt": [
+   {
+    "bytes": 400012,
+    "sha256": "0b781cdbd4b794570d1ef4aa122f5e77312ce0149cec02136a8f1548ab2c8c2c"
+   },
+   {
+    "bytes": 400012,
+    "sha256": "884733216f9435d4db360330745cba8c33c9f35277cd2b2fdeb55558a6f1bc31"
+   },
+   {
+    "bytes": 800024,
+    "sha256": "c1aa56e086138b4a132a6738e33946f6f5b449cb1c3f70a97cf58c78e4506301"
+   },
+   {
+    "bytes": 200006,
+    "sha256": "d6513b52ec3b4d8a03f2d91c0783f93ba7a2358bf62fc3829cb4fe59cee91bc9"
+   }
+  ]
+ }
+}
