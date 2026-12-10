@@ -110,4 +110,13 @@ $(BUILD):
 # libcuda_arc: the CUDA driver API over Intel OpenCL (Linux build; needs OpenCL 3.0 headers + ICD loader)
 shim: shim/libcuda_arc.c
 	@mkdir -p hw/shim/lib
-	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcuda.so.1 -o hw/shim/lib/libcuda.so.1 shim/libcuda_arc.c -l:libOpenCL.so.1
+	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcuda.so.1 -o hw/shim/lib/libcuda.so.1 shim/libcuda_arc.c -ldl
+
+# nvcuda.dll for Windows (MinGW-w64 cross-compile; OpenCL headers only, OpenCL.dll is loaded at run time).
+# scripts/build_shim_win.sh wraps this, adds shim_suite.exe and writes hw/shim/win/MANIFEST.json.
+shim-win: shim/libcuda_arc.c
+	@mkdir -p hw/shim/win build/clinc
+	@ln -sfn $(CL_HEADERS) build/clinc/CL
+	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll shim/libcuda_arc.c -Wl,--out-implib,hw/shim/win/libnvcuda.a
+# only the CL/ headers dir: -I/usr/include would pull glibc headers into the MinGW build
+CL_HEADERS ?= /usr/include/CL

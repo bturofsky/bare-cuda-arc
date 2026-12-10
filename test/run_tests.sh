@@ -203,6 +203,15 @@ t = open("evidence/shim_same_binary_20261210.txt").read()
 h = [l for l in t.splitlines() if l.startswith("HASHES")]
 assert len(h) == 2 and h[0] == h[1] and t.count("SHIM SUITE: PASS") == 2 and "Quadro RTX 8000" in t and "Bare CUDA Arc" in t
 PY
+python3 - <<'PY' && ok "Windows build: nvcuda.dll (37 exports, OpenCL loaded at run time) + shim_suite.exe linked to nvcuda.dll; MANIFEST sha256 matches" || bad "Windows shim bundle (hw/shim/win)"
+import hashlib, json, re
+m = json.load(open("hw/shim/win/MANIFEST.json"))["files"]
+assert all(hashlib.sha256(open("hw/shim/win/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m.items())
+ex = m["nvcuda.dll"]["exports"]
+src = set(re.findall(r"EXPORT\s+\w+\s+(cu\w+)\s*\(", open("shim/libcuda_arc.c").read()))
+assert len(src) >= 30 and len(ex) == 37 and src <= set(ex), sorted(src - set(ex))      # every exported entry point in the source is in the DLL
+assert "nvcuda.dll" in m["shim_suite.exe"]["imports"] and not any(i.lower().startswith("opencl") for i in m["shim_suite.exe"]["imports"])
+PY
 
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"

@@ -199,17 +199,32 @@ shfl, simd, stream, isa_cache, gemm, perf (`evidence/suites_intel_cpu_runtime_20
 hand-written native-quality baseline (`test/perf_baseline.ll`, now size_t builtins + OpenCL identity so Intel's
 compiler accepts it) 2.888 ms -> **ratio 1.045x** (gate <= 2.0; an earlier run measured 1.098x). This is the CPU
 device; the Iris Xe GPU-clock ratio is the number that compares with Bare CUDA Metal's 1.446x and is pending.
-## FIRST EXECUTION ON INTEL HARDWARE GÇö Iris Xe (2026-12-10)
 
-**Host:** LINKBOX laptop GÇö Windows 11 Pro build 26300, i5-1135G7 (4 cores,
+## 14. 2026-12-10 â€” Windows build of libcuda_arc: nvcuda.dll + an unmodified driver-API .exe (BUILT; NOT YET RUN)
+
+`scripts/build_shim_win.sh` (MinGW-w64 cross-compile on the Linux host; the Windows machine needs no compiler) builds
+`hw/shim/win/nvcuda.dll` (sha256:16 `9c96799272919084`) and `hw/shim/win/shim_suite.exe` (sha256:16 `ecf494d736769c04`,
+`test/shim_suite.c` against NVIDIA's CUDA 13.0 `cuda.h`, linked to `nvcuda.dll` as every Windows CUDA program is).
+Both -Werror clean. The shim now loads the OpenCL ICD loader at run time (`OpenCL.dll` / `libOpenCL.so.1`) instead of
+linking it, accepts `\`-separated and drive-letter registry paths, and tolerates CRLF registry lines; `.gitattributes`
+keeps PTX/registry bytes exact (the registry key is sha256 of the exact image). DLL imports: KERNEL32, msvcrt only.
+Exports: 37, identical to the Linux `libcuda.so.1` export list.
+Regression of the run-time-load change on Linux: the same `shim_suite` program through the rebuilt `libcuda.so.1` on the
+Intel CPU OpenCL runtime prints the SAME five output hashes as section 12 (`484a2c48â€¦` `af2f623dâ€¦` `d6bf3cfbâ€¦`
+`d20b8a4câ€¦` `5bb306a1â€¦`), PASS, 0 failures, both honesty refusals intact.
+**Not yet executed on Windows** (no Windows host or Wine on the build machine): the Iris Xe run is
+`hw\shim\win\run_shim_suite.cmd gpu`; it passes only if it prints `SHIM SUITE: PASS` and the same five hashes.
+## FIRST EXECUTION ON INTEL HARDWARE Gï¿½ï¿½ Iris Xe (2026-12-10)
+
+**Host:** LINKBOX laptop Gï¿½ï¿½ Windows 11 Pro build 26300, i5-1135G7 (4 cores,
 40 GB RAM), Intel Iris Xe Graphics (Gen12LP, Tiger Lake), driver
 32.0.101.7085, OpenCL 3.0 NEO / Level Zero (ze_loader 1.6.34728). Integrated;
 no dedicated VRAM (shared-memory budget 18.22 GiB reported; max single
 allocation 4 GiB; 20 GiB total residency verified via cumulative 1 GiB
-blocks GÇö separate MODEL_ADAPTATION-17 probe).
+blocks Gï¿½ï¿½ separate MODEL_ADAPTATION-17 probe).
 
 **Device probe (pyopencl, same driver):** CL_DEVICE_IL_VERSION = SPIR-V_1.5
-(highest accepted; target env spv1.5 recorded in targets/iris-xe.mk GÇö QUERIED,
+(highest accepted; target env spv1.5 recorded in targets/iris-xe.mk Gï¿½ï¿½ QUERIED,
 not assumed from the Arc profiles), CL_DEVICE_MAX_COMPUTE_UNITS = 80,
 subgroup sizes 8/16/32, cl_khr_il_program + cl_intel_subgroups present,
 fp16 yes / fp64 no.
@@ -218,46 +233,46 @@ fp16 yes / fp64 no.
 LLVM 21.1.8 opt, llvm-spirv-21, SPIRV-Tools v2026.1, mingw-w64 GCC 13 for
 the Windows host binary); the .spv + suite1_l0_win.exe were shipped to the
 laptop and executed through Intel's Level Zero loader (LoadLibrary on
-ze_loader.dll GÇö the vendor-shipped loader, no SDK).
+ze_loader.dll Gï¿½ï¿½ the vendor-shipped loader, no SDK).
 
 **Three driver findings this session (all real, all worked around in-repo):**
 
 1. NEO's OpenCL ICD path does NOT bind imported SPIR-V builtin VARIABLES for
    clCreateProgramWithIL programs (build succeeds; builtins read garbage ->
    the kernel's guard skips every store; observed via a constant-store probe:
-   out[0] stayed 0.0). Source-built kernels on the same host work GÇö the
+   out[0] stayed 0.0). Source-built kernels on the same host work Gï¿½ï¿½ the
    limitation is specific to the IL import path.
 2. NEO's OpenCL ICD path REJECTS the TS1 imported builtin FUNCTION form
    (clBuildProgram err -11 with an empty log; L0 zeKernelCreate returns
    ZE_RESULT_ERROR_INVALID_MODULE_UNLINKED).
 3. Level Zero path: imported builtin VARIABLES as v3uint read as garbage;
-   the SAME builtins as v3ulong (64-bit GÇö the spir64-native width clang
+   the SAME builtins as v3ulong (64-bit Gï¿½ï¿½ the spir64-native width clang
    emits) are bound correctly by IGC. Translator now emits 64-bit builtin
    calls (get_local_id/get_group_id i64 variants + trunc to i32).
 
 **Translator correctness fix found BY the milestone:** %tid.x (CUDA
-threadIdx GÇö per-work-group LOCAL id) was mapped to get_global_id, double-
+threadIdx Gï¿½ï¿½ per-work-group LOCAL id) was mapped to get_global_id, double-
 counting the group offset. Never caught before because nothing had ever
 executed. Now maps to get_local_id.
 
-**Suite 1 results (host/suite1_l0_win.exe, N=1000, work-group 64, grid 16 GÇö
+**Suite 1 results (host/suite1_l0_win.exe, N=1000, work-group 64, grid 16 Gï¿½ï¿½
 N deliberately not a multiple of the work-group size; seeded LCG inputs;
 element-by-element compare vs CPU fp32 truth):**
 
 | gate | result |
 |---|---|
-| positive: all elements match | **PASS GÇö 0 mismatches** |
-| kernel GPU time | 0.20GÇô0.65 ms (device clock ticks recorded in receipts) |
-| red-1: host corrupts one output | checker reports **exactly 1 mismatch** GÇö DETECTED |
-| red-2: wrong _ntid_x (32) | **455 visible mismatches** GÇö never a silent pass |
-| red-3: invalid .spv | driver rejects at module create: stderr "InvalidModule: invalid magic number" GÇö DETECTED |
+| positive: all elements match | **PASS Gï¿½ï¿½ 0 mismatches** |
+| kernel GPU time | 0.20Gï¿½ï¿½0.65 ms (device clock ticks recorded in receipts) |
+| red-1: host corrupts one output | checker reports **exactly 1 mismatch** Gï¿½ï¿½ DETECTED |
+| red-2: wrong _ntid_x (32) | **455 visible mismatches** Gï¿½ï¿½ never a silent pass |
+| red-3: invalid .spv | driver rejects at module create: stderr "InvalidModule: invalid magic number" Gï¿½ï¿½ DETECTED |
 
 Provenance receipts (A1 JSON lines, one per launch) recorded with device,
-kernel, grid, block, artifact sha256 (16), status and mismatch count GÇö
+kernel, grid, block, artifact sha256 (16), status and mismatch count Gï¿½ï¿½
 see the receipts in this session's run log and the runner
 (host/suite1_l0_win.exe + scripts/verify_arc.sh).
 
-**Also green this session:** the hardware-free harness on Linux GÇö
+**Also green this session:** the hardware-free harness on Linux Gï¿½ï¿½
 `make test` = 32/32 checks (was 27/27 on the Mac; grew by the iris-xe
 profile check and Linux portability fixes: overridable LLVM_BIN/SPIRV_T/
 zstd paths, honest isa-cache PENDING on OpenCL-SDK-less hosts).
@@ -266,11 +281,11 @@ zstd paths, honest isa-cache PENDING on OpenCL-SDK-less hosts).
 
 - Suite 1 covers ONE vectorAdd-class kernel executed via Level Zero.
 - The OpenCL ICD path (clCreateProgramWithIL) remains UNUSABLE for IL with
-  imported builtin variables on this driver GÇö recorded above as findings 1-2.
+  imported builtin variables on this driver Gï¿½ï¿½ recorded above as findings 1-2.
 - Everything previously listed as not-yet-lowered stays as listed.
 
 **Reproduce (live gate):** `scripts/verify_arc.sh` on the laptop (Windows +
-build/iris-xe/{vectorAdd.spv,suite1_l0_win.exe}) GÇö runs suite 1 including
+build/iris-xe/{vectorAdd.spv,suite1_l0_win.exe}) Gï¿½ï¿½ runs suite 1 including
 the three red controls; on hardware-free Linux hosts it reports PENDING.
 
 ---
@@ -278,10 +293,10 @@ the three red controls; on hardware-free Linux hosts it reports PENDING.
 Reproduce:** `make doctor && make test` (hardware-free), `make aot-all`
 (all three profiles), `scripts/verify_arc.sh` (arms on the Arc host).
 
-## 8. 2026-12-10 GÇö first execution: suite 1 on Intel's OpenCL runtime (CPU device), Iris Xe pending
+## 8. 2026-12-10 Gï¿½ï¿½ first execution: suite 1 on Intel's OpenCL runtime (CPU device), Iris Xe pending
 
 **Not the GPU hardware gate.** Functional pre-check on Intel's own OpenCL CPU runtime (`intel-opencl-rt`
-2026.2.1 + `intel-cmplr-lib-rt`, Intel EULA for Developer Tools GÇö test-only on the compute host, never shipped),
+2026.2.1 + `intel-cmplr-lib-rt`, Intel EULA for Developer Tools Gï¿½ï¿½ test-only on the compute host, never shipped),
 OpenCL 3.1, accepts SPIR-V 1.0-1.4, `cl_intel_subgroups`. Host: AMD Threadripper PRO 9965WX (bb23).
 Command: `python tools/cl_host.py run --device cpu --spv hw/iris-xe/vectorAdd.spv --prefix-spv hw/iris-xe/vectorAdd_prefix.spv`.
 
@@ -303,9 +318,9 @@ Two translator defects found and fixed on the way (both invisible to the hardwar
    (64-bit). A hand-written and a clang-produced kernel confirmed the runtime itself was sound.
 The Iris Xe GPU run (`--device gpu`) remains the hardware gate and is not claimed here.
 
-## 9. 2026-12-10 GÇö the Bare CUDA Metal suite set, translated and executing on Intel's OpenCL runtime (CPU device)
+## 9. 2026-12-10 Gï¿½ï¿½ the Bare CUDA Metal suite set, translated and executing on Intel's OpenCL runtime (CPU device)
 
-**Not the GPU hardware gate** (same Intel CPU OpenCL runtime as -º8; Iris Xe run pending). `python tools/cl_suites.py
+**Not the GPU hardware gate** (same Intel CPU OpenCL runtime as -ï¿½8; Iris Xe run pending). `python tools/cl_suites.py
 --device cpu`: every suite launches translated CUDA kernels (`hw/suites/`, `scripts/build_suites.sh`) through the
 vendor OpenCL API and checks EVERY output element against CPU truth.
 
@@ -331,12 +346,12 @@ jump-threading duplicated `__syncthreads` into divergent paths (17 barrier calls
 returned garbage; an unoptimised build returned 32896. Fixed: barrier, shuffles and the kernel carry
 `convergent nounwind`, as clang marks every OpenCL function.
 
-## 10. 2026-12-10 GÇö bitwise A/B against NVIDIA: 11/11 cases identical, Quadro RTX 8000 vs Intel OpenCL
+## 10. 2026-12-10 Gï¿½ï¿½ bitwise A/B against NVIDIA: 11/11 cases identical, Quadro RTX 8000 vs Intel OpenCL
 
 `tools/ab_run.py`: the SAME PTX and the SAME inputs (non-integer random floats from per-case seeds, so rounding and
 evaluation order would show) run (A) natively on a **Quadro RTX 8000** through the CUDA driver API (libcuda,
 `cuModuleLoadData` of the PTX, CUDA 13.2 driver 595.84) and (B) through the translated SPIR-V on Intel's OpenCL
-runtime (CPU device GÇö Iris Xe GPU pending). Every output word compared.
+runtime (CPU device Gï¿½ï¿½ Iris Xe GPU pending). Every output word compared.
 
 | Case | Words | sha256:16 (both sides) |
 |---|---|---|
@@ -358,24 +373,24 @@ runtime (CPU device GÇö Iris Xe GPU pending). Every output word compared.
 full mask; and two hand-authored-fixture defects made valid without changing values (`add.s64` with a 32-bit
 register holding an immediate; `.reg %r<6>` used up to `%r6`). The Intel side translates the ORIGINAL fixtures.
 
-## 11. 2026-12-10 GÇö GEMM: an nvcc-compiled CUDA SGEMM kernel, translated, bitwise equal to the RTX 8000
+## 11. 2026-12-10 Gï¿½ï¿½ GEMM: an nvcc-compiled CUDA SGEMM kernel, translated, bitwise equal to the RTX 8000
 
 `cuda/sgemm.cu` (16x16 `__shared__` tiled SGEMM, `__syncthreads`, `fmaf`) compiled by **nvcc 13.0 -O3 -arch=sm_75**
 (`fixtures/suites/sgemm.ptx`, real compiler output: `div.u32`, `bfi.b32`, 32 `ld.shared.f32`, 16 `fma.rn.f32`, tab-
-indented params GÇö each handled by the translator). 512 x 512 x 512, seeded inputs in [-1, 1]:
+indented params Gï¿½ï¿½ each handled by the translator). 512 x 512 x 512, seeded inputs in [-1, 1]:
 
 | Arm | sum(C) | max abs err vs float64 | max rel err |
 |---|---|---|---|
-| float64 truth (numpy) | 2982.739709 | GÇö | GÇö |
+| float64 truth (numpy) | 2982.739709 | Gï¿½ï¿½ | Gï¿½ï¿½ |
 | the PTX on Quadro RTX 8000 (CUDA driver API) | 2982.739740 | 3.127e-05 | 1.386e-05 |
 | **translated SPIR-V on Intel OpenCL (CPU device)** | **2982.739740** | **3.127e-05** | **1.386e-05** |
 | NVIDIA cuBLAS fp32 (torch, TF32 off) on RTX 8000 | 2982.739948 | 1.946e-05 | 1.362e-05 |
 
 RTX 8000 vs Intel: **262,144 / 262,144 words bitwise identical** (sha256:16 `871f1d45daf23fbf`). The kernel itself
-runs on Intel GÇö no vendor BLAS substitution GÇö and is as accurate as cuBLAS. `cl_suites gemm` (128^3) checks every
+runs on Intel Gï¿½ï¿½ no vendor BLAS substitution Gï¿½ï¿½ and is as accurate as cuBLAS. `cl_suites gemm` (128^3) checks every
 element vs float64 (max rel 2.9e-6). Records updated in `evidence/` (12 cases). Iris Xe GPU run pending.
 
-## 12. 2026-12-10 GÇö libcuda_arc: the CUDA driver API on Intel; ONE binary, NVIDIA and Intel, identical outputs
+## 12. 2026-12-10 Gï¿½ï¿½ libcuda_arc: the CUDA driver API on Intel; ONE binary, NVIDIA and Intel, identical outputs
 
 `shim/libcuda_arc.c` builds as `libcuda.so.1` (soname; `make shim`, -Werror clean, 36 driver-API exports incl. `_v2`
 symbols). `test/shim_suite.c` is an ordinary driver-API program compiled against NVIDIA's `<cuda.h>` (CUDA 13.0) and
@@ -397,9 +412,9 @@ sm_75), AOT via `scripts/build_shim_registry.sh` (registry keyed by sha256 of th
 OpenCL coarse-grain SVM, so CUdeviceptr values are real device addresses. Record: `evidence/shim_same_binary_20261210.txt`.
 The Iris Xe GPU run (`CUDA_ARC_DEVICE=gpu`, Windows build of the shim) is pending.
 
-## 13. 2026-12-10 GÇö complete suite record (13/13) incl. the GPU-clock performance gate, Intel OpenCL CPU device
+## 13. 2026-12-10 Gï¿½ï¿½ complete suite record (13/13) incl. the GPU-clock performance gate, Intel OpenCL CPU device
 
-`python tools/cl_suites.py --device cpu`: **13/13 suites pass** GÇö launch, realfat, compress, multi, loop, reduce, pool,
+`python tools/cl_suites.py --device cpu`: **13/13 suites pass** Gï¿½ï¿½ launch, realfat, compress, multi, loop, reduce, pool,
 shfl, simd, stream, isa_cache, gemm, perf (`evidence/suites_intel_cpu_runtime_20261210.json`).
 `perf` (family F5 gate, device timestamps, median of 30, N = 16,777,216): translated vectorAdd 3.018 ms vs the
 hand-written native-quality baseline (`test/perf_baseline.ll`, now size_t builtins + OpenCL identity so Intel's
