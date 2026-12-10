@@ -19,7 +19,7 @@ d, exports, imports, cc = sys.argv[1], sys.argv[2].split(), sys.argv[3].split(),
 f = lambda n: {"bytes": os.path.getsize(os.path.join(d, n)),
                "sha256": hashlib.sha256(open(os.path.join(d, n), "rb").read()).hexdigest()}
 m = {"compiler": cc,
-     "files": {"nvcuda.dll": dict(f("nvcuda.dll"), provenance="shim/libcuda_arc.c, OpenCL.dll loaded at run time",
+     "files": {"nvcuda.dll": dict(f("nvcuda.dll"), provenance="shim/libcuda_arc.c + backend_opencl.c + backend_l0.c, OpenCL.dll / ze_loader.dll loaded at run time",
                                   exports=exports),
                "cudart64_12.dll": dict(f("cudart64_12.dll"), provenance="shim/libcudart_arc.c (our CUDA runtime API), imports nvcuda.dll"),
                "shim_suite.exe": dict(f("shim_suite.exe"), provenance="test/shim_suite.c against NVIDIA cuda.h, linked to nvcuda.dll",

@@ -25,6 +25,10 @@ NEXT (on the laptop, Iris Xe, OpenCL GPU device; no bb23 time needed: the RTX 80
 3d. cuBLAS R2 (our cublas64_12.dll): `hw\shim\win\run_cublas_test.cmd gpu` -> must print `CUBLAS TEST: PASS (0 failures)` and
    `refusal StrsmBatched LEFT: status=15`; then `run_cublas_test.cmd gpu --red` must report 8 failures. Report every
    `e=` value (they are compared with evidence/cublas1/cublas_nv.txt).
+3e. LEVEL ZERO (landed after the steps above were written): the DLLs now default to Level Zero on the GPU. Run 3b, 3c and
+   3d TWICE: first as-is (Level Zero), then with `set CUDA_ARC_BACKEND=opencl` (OpenCL GPU), and report both. Copy every
+   stderr line starting `libcuda_arc:` — especially "SPIR-V fallback" lines (the precompiled tgllp binary was rejected)
+   and any zeInit / zeModuleCreate / zeKernel* error code. A crash or hang is a result: note the last line printed.
 4. Red control, once: corrupt one byte of any one output in a GPU record and re-run compare; it must FAIL.
 5. Report ONE five-field bus message to lane:model_adaptation-lane: per set the compare exit code and the
    BITWISE/WITHIN/DIFFER counts, the GPU device string, the driver version, and the paths of the records. Commit the

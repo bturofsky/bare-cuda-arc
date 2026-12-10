@@ -1,0 +1,94 @@
+[
+ {
+  "n": 2,
+  "error": "_Z19ggml_cuda_ar_kernelIf13__nv_bfloat16EvPKT_PS1_PT0_PKS5_iPiS9_i: ptx2llvm: honesty hard-fail: unsupported PTX opcode: st.volatile.global.u32"
+ },
+ {
+  "n": 5,
+  "error": "_ZN3cub17CUB_200500_750_NS23RadixSortScanBinsKernelINS0_21DeviceRadixSortPolicyIfijE9Policy900EjEEvPT0_i: ptx2llvm: honesty hard-fail: unsupported PTX opcode: st.volatile.shared.u32"
+ },
+ {
+  "n": 15,
+  "error": "_Z11count_equalIiEvPKT_S2_Plll: ptx2llvm: honesty hard-fail: unsupported PTX opcode: red.global.add.u32"
+ },
+ {
+  "n": 18,
+  "error": "_Z17cumsum_cub_kernelIfLi256EEvPKT_PS0_llllllllll: ptx2llvm: honesty hard-fail: ptx2llvm: honesty hard-fail: unsupported .shared form: .shared .align 4 .f32 _ZZ17cumsum_cub_kernelIfLi256EEvPKT_PS0_llllllllllE11block_carry;"
+ },
+ {
+  "n": 21,
+  "error": "no kernels"
+ },
+ {
+  "n": 31,
+  "error": "llvm-link: /usr/lib/llvm-21/bin/llvm-link: /tmp/tmp1ra0n5ck/k3.ll:75:11: error: expected '=' after instruction name\n  %slot.r0|p = alloca float, align 8\n          ^\n/usr/lib/llvm-21/bin/llvm-link: error:  loadin"
+ },
+ {
+  "n": 32,
+  "error": "no kernels"
+ },
+ {
+  "n": 43,
+  "error": "_Z18pool2d_nchw_kernelIffEviiiiiiiiiiiPKT_PT0_12ggml_op_pool: ptx2llvm: honesty hard-fail: unsupported PTX opcode: cvt.rn.f64.s32 (fp64 arithmetic; target has no fp64)"
+ },
+ {
+  "n": 44,
+  "error": "_Z18quantize_mmq_mxfp4PKfPKiPvlllllii: ptx2llvm: honesty hard-fail: unsupported PTX opcode: rcp.rn.f32"
+ },
+ {
+  "n": 49,
+  "error": "no kernels"
+ },
+ {
+  "n": 52,
+  "error": "_Z29soft_max_f32_parallelize_colsPKfPfS1_S1_15soft_max_params: ptx2llvm: honesty hard-fail: unsupported register class: %envreg2"
+ },
+ {
+  "n": 56,
+  "error": "llvm-link: /usr/lib/llvm-21/bin/llvm-link: /tmp/tmpxpt7td4s/k1.ll:75:11: error: expected '=' after instruction name\n  %slot.r0|p = alloca float, align 8\n          ^\n/usr/lib/llvm-21/bin/llvm-link: error:  loadin"
+ },
+ {
+  "n": 120,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi10ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 121,
+  "error": "_Z9mul_mat_fIfLi32ELi11ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 122,
+  "error": "_Z9mul_mat_fIfLi32ELi12ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 123,
+  "error": "_Z9mul_mat_fIfLi32ELi13ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 124,
+  "error": "_Z9mul_mat_fIfLi32ELi14ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 125,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi15ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 126,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi16ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 131,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi6ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 132,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi7ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 133,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi8ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ },
+ {
+  "n": 134,
+  "error": "_Z9mul_mat_fI14__nv_bfloat162Li32ELi9ELi1ELb1EEvPKT_PKfPKiPfiiiiiiiiiiiiiiii: ptx2llvm: honesty hard-fail: vprintf with an untraceable format/arguments (format ?)"
+ }
+]

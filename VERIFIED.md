@@ -628,3 +628,37 @@ status 15 (NVIDIA computes it, status 0).
 **Not proven yet:** the Iris Xe GPU (`hw\shim\win\run_cublas_test.cmd gpu`). GPU-specific risk: the kernels read
 matrices through 64-bit addresses held in pointer arrays (indirect SVM access); Intel's CPU runtime allows it, the GPU
 driver may require the allocations to be declared (clSetKernelExecInfo SVM_PTRS) — a wrong result there fails the test.
+
+### 27c. llama.cpp registry, full build (libggml-cuda.so.0.15.3)
+`tools/fatbin_registry.py build` over all 139 fatbins, after fixing `spv_interface` (its output buffer allowed 8 entry
+points; llama.cpp modules have hundreds of kernels — fortify aborted it on 8 of the first 20 refusals): **116 of 139
+modules translate, optimise, convert and pass spirv-val completely** (`evidence/llama_registry/`). Of the 23 refused:
+3 contain no kernels (nothing can launch from them); 11 untraceable `vprintf` formats (error paths); 2 invalid IR from a
+two-destination predicate (`%r0|p`); 1 each `st.volatile.global`, `st.volatile.shared`, `red.global.add.u32`,
+`rcp.rn.f32`, `cvt.rn.f64.s32` (no fp64 on the target), `%envreg2`, and one `.shared` declaration form.
+The first build reported 50/139 only because of the spv_interface bug.
+
+## 29. 2026-12-10 — Level Zero backend + precompiled Iris Xe binaries (Ben's GO; docs/LEVEL_ZERO_PLAN_20261210.md)
+
+* **Precompiled machine code.** `fatbin_registry.py build --ocloc` runs Intel's offline compiler (ocloc 26.05.37020.3,
+  MIT/BSD-3; IGC 2.28.4, MIT; gmmlib BSD-3/Expat — unpacked under /tmp/bca-ocloc on bb23, not installed) with
+  `-device tgllp` (Gen12LP = Iris Xe) per module; the registry line gains `@native=fbN.tgllp.bin`. bb23 needs no GPU for
+  this. rt_test's module: 42,472-byte native binary (`hw/rt/fb1.tgllp.bin`, in `hw/rt/MANIFEST.json`).
+* **Driver backends.** `libcuda_arc` = CUDA logic + a backend table (`shim/bca_backend.h`): `shim/backend_opencl.c` (the
+  previous code, same calls in the same order) and `shim/backend_l0.c` (Level Zero, loader resolved at run time):
+  `zeMemAllocDevice` / `zeMemAllocHost` (cudaMallocHost) / `zeMemAllocShared` (trap+printf buffer); one in-order
+  immediate command list per stream; modules `ZE_MODULE_FORMAT_NATIVE` first, SPIR-V fallback with one stderr line per
+  module; `zeKernelSetIndirectAccess(DEVICE|HOST|SHARED)` on every kernel (pointer arrays); every argument by value
+  (64-bit scalars need no SVM-pointer call); events via global timestamps written to host memory. Choice:
+  `CUDA_ARC_BACKEND=l0|opencl`, default Level Zero when an L0 GPU exists; `CUDA_ARC_DEVICE=cpu` forces OpenCL.
+* **cuBLAS on the driver.** libcublas_arc no longer calls OpenCL: it loads its embedded SPIR-V through
+  `bca_module_load_spirv` (ABI `|nontid`) and launches with `cuLaunchKernel`, so it runs on either backend.
+* **Re-verified (OpenCL backend, Intel CPU runtime, bb23, rebuilt from a clean copy):** shim_suite PASS with the five
+  section-12 hashes; rt_test identical to the RTX 8000 (name aside) with the `@native` registry; cublas_test 10/10 PASS,
+  `--red` 8 failures, refusal 15; Mac harness 75/75. Level Zero forced on bb23 (no Intel GPU): `cuInit` ->
+  CUDA_ERROR_NO_DEVICE with "zeInit failed (0x78000001): no Level Zero GPU driver", no crash. Linux + MinGW -Werror.
+* **NOT RUN: the Level Zero backend has never executed** — there is no Level Zero device anywhere but the laptop. Open
+  questions the laptop run settles: `timerResolution` units for event timing; whether the driver accepts pageable host
+  pointers in `zeCommandListAppendMemoryCopy`; whether ocloc 26.05's tgllp binary loads on driver 32.0.101.7085 (else
+  the SPIR-V fallback line appears); fills are host-synchronous on L0 (pattern lifetime); allocations above
+  `maxMemAllocSize` are refused (OUT_OF_MEMORY), which may matter for large llama.cpp buffers.

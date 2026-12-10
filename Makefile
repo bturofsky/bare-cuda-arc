@@ -108,22 +108,25 @@ clean:
 $(BUILD):
 	mkdir -p $(BUILD)
 
-# libcuda_arc: the CUDA driver API over Intel OpenCL (Linux build; needs OpenCL 3.0 headers + ICD loader)
-shim: shim/libcuda_arc.c
+# libcuda_arc: the CUDA driver API (CUDA logic) over a backend table: Intel OpenCL (backend_opencl.c) and Level Zero
+# (backend_l0.c). Linux build; needs OpenCL 3.0 headers; the OpenCL ICD loader and ze_loader are loaded at run time.
+SHIM_SRC := shim/libcuda_arc.c shim/backend_opencl.c shim/backend_l0.c
+SHIM_DEP := $(SHIM_SRC) shim/bca_backend.h host/ze_api.h
+shim: $(SHIM_DEP)
 	@mkdir -p hw/shim/lib
-	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcuda.so.1 -o hw/shim/lib/libcuda.so.1 shim/libcuda_arc.c -ldl
+	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcuda.so.1 -o hw/shim/lib/libcuda.so.1 $(SHIM_SRC) -ldl
 
 # libcudart_arc: the CUDA runtime API (what nvcc's host code and llama.cpp call), our own code over libcuda_arc.
 # Symbols carry the libcudart.so.12 version node, as binaries linked against CUDA 12's runtime require.
 cudart: shim/libcudart_arc.c shim/libcudart_arc.map shim
 	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcudart.so.12 -Wl,--version-script=shim/libcudart_arc.map -o hw/shim/lib/libcudart.so.12 shim/libcudart_arc.c -Lhw/shim/lib -l:libcuda.so.1
 
-# nvcuda.dll for Windows (MinGW-w64 cross-compile; OpenCL headers only, OpenCL.dll is loaded at run time).
-# scripts/build_shim_win.sh wraps this, adds shim_suite.exe and writes hw/shim/win/MANIFEST.json.
-shim-win: shim/libcuda_arc.c
+# nvcuda.dll for Windows (MinGW-w64 cross-compile; OpenCL + Level Zero headers only, OpenCL.dll / ze_loader.dll are
+# loaded at run time). scripts/build_shim_win.sh wraps this, adds shim_suite.exe and writes hw/shim/win/MANIFEST.json.
+shim-win: $(SHIM_DEP) shim/libcudart_arc.c
 	@mkdir -p hw/shim/win build/clinc
 	@ln -sfn $(CL_HEADERS) build/clinc/CL
-	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll shim/libcuda_arc.c -Wl,--out-implib,hw/shim/win/libnvcuda.a
+	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll $(SHIM_SRC) -Wl,--out-implib,hw/shim/win/libnvcuda.a
 	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -o hw/shim/win/cudart64_12.dll shim/libcudart_arc.c -Lhw/shim/win -lnvcuda
 # only the CL/ headers dir: -I/usr/include would pull glibc headers into the MinGW build
 CL_HEADERS ?= /usr/include/CL

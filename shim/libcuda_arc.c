@@ -9,81 +9,27 @@
  *   - Kernels are NEVER translated at run time. cuModuleLoadData hashes the module image (sha256 of the PTX text, or
  *     of the whole fatbin) and loads the SPIR-V that was compiled ahead of time for it (scripts/build_shim_registry.sh,
  *     registry file named by $CUDA_ARC_REGISTRY). An image with no AOT artifact -> CUDA_ERROR_NOT_SUPPORTED.
- *   - Device memory is OpenCL coarse-grain SVM: CUdeviceptr values are real device addresses, so CUDA-style pointer
- *     arithmetic (d + offset) is valid, exactly as the translated kernels expect.
+ *     Registry v3 lines may add `@native=FILE` (a precompiled device binary, path relative to the registry like the
+ *     .spv): the Level Zero backend loads it first and falls back to the SPIR-V, reporting the fallback per module.
+ *   - Device memory: CUdeviceptr values are real device addresses (OpenCL coarse-grain SVM / Level Zero USM device
+ *     allocations), so CUDA-style pointer arithmetic (d + offset) is valid, exactly as the translated kernels expect.
  *   - Only what is implemented is claimed: 2-D/3-D grids, dynamic shared memory, unknown attributes -> NOT_SUPPORTED.
- * Device choice: $CUDA_ARC_DEVICE = gpu (default) | cpu (Intel's CPU OpenCL runtime, functional pre-check).
+ * This file is the CUDA logic; the vendor API sits behind a backend table (bca_backend.h):
+ *   backend_opencl.c (Intel OpenCL) and backend_l0.c (Level Zero).
+ * Backend choice: $CUDA_ARC_BACKEND = l0 | opencl; default Level Zero when a Level Zero GPU exists, else OpenCL.
+ * Device choice: $CUDA_ARC_DEVICE = gpu (default) | cpu (Intel's CPU OpenCL runtime, functional pre-check; forces the
+ * OpenCL backend, Level Zero has no CPU device).
  */
-#define CL_TARGET_OPENCL_VERSION 300
-#include <CL/cl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "bca_backend.h"
 #ifdef _WIN32
-#include <windows.h>
 #define EXPORT __declspec(dllexport)
-#define OPENCL_LIB "OpenCL.dll"
-static void *lib_open(const char *n) { return (void *)LoadLibraryA(n); }
-static void *lib_sym(void *h, const char *n) { return (void *)GetProcAddress((HMODULE)h, n); }
 #else
-#include <dlfcn.h>
 #define EXPORT __attribute__((visibility("default")))
-#define OPENCL_LIB "libOpenCL.so.1"
-static void *lib_open(const char *n) { return dlopen(n, RTLD_NOW | RTLD_LOCAL); }
-static void *lib_sym(void *h, const char *n) { return dlsym(h, n); }
 #endif
-
-/* OpenCL is loaded at run time (OpenCL.dll / libOpenCL.so.1, the vendor ICD loader): no link-time dependency, so the
-   same source builds as nvcuda.dll (MinGW cross-compile) and libcuda.so.1. */
-#define CL_FUNCS(X) X(clGetPlatformIDs) X(clGetDeviceIDs) X(clGetDeviceInfo) X(clCreateContext) \
-  X(clCreateCommandQueueWithProperties) X(clSVMAlloc) X(clSVMFree) X(clEnqueueSVMMemcpy) X(clEnqueueSVMMemFill) \
-  X(clCreateProgramWithIL) X(clBuildProgram) X(clGetProgramBuildInfo) X(clReleaseProgram) X(clCreateKernel) \
-  X(clSetKernelArgSVMPointer) X(clSetKernelArg) X(clEnqueueNDRangeKernel) X(clFinish) X(clReleaseCommandQueue) \
-  X(clEnqueueMarkerWithWaitList) X(clWaitForEvents) X(clGetEventProfilingInfo) X(clReleaseEvent) \
-  X(clEnqueueBarrierWithWaitList) X(clRetainEvent) X(clGetEventInfo) X(clFlush) X(clGetKernelWorkGroupInfo)
-#define DECL_FN(f) static __typeof__(&f) p_##f;
-CL_FUNCS(DECL_FN)
-#define clGetPlatformIDs p_clGetPlatformIDs
-#define clGetDeviceIDs p_clGetDeviceIDs
-#define clGetDeviceInfo p_clGetDeviceInfo
-#define clCreateContext p_clCreateContext
-#define clCreateCommandQueueWithProperties p_clCreateCommandQueueWithProperties
-#define clSVMAlloc p_clSVMAlloc
-#define clSVMFree p_clSVMFree
-#define clEnqueueSVMMemcpy p_clEnqueueSVMMemcpy
-#define clEnqueueSVMMemFill p_clEnqueueSVMMemFill
-#define clCreateProgramWithIL p_clCreateProgramWithIL
-#define clBuildProgram p_clBuildProgram
-#define clGetProgramBuildInfo p_clGetProgramBuildInfo
-#define clReleaseProgram p_clReleaseProgram
-#define clCreateKernel p_clCreateKernel
-#define clSetKernelArgSVMPointer p_clSetKernelArgSVMPointer
-#define clSetKernelArg p_clSetKernelArg
-#define clEnqueueNDRangeKernel p_clEnqueueNDRangeKernel
-#define clFinish p_clFinish
-#define clReleaseCommandQueue p_clReleaseCommandQueue
-#define clEnqueueMarkerWithWaitList p_clEnqueueMarkerWithWaitList
-#define clWaitForEvents p_clWaitForEvents
-#define clGetEventProfilingInfo p_clGetEventProfilingInfo
-#define clReleaseEvent p_clReleaseEvent
-#define clEnqueueBarrierWithWaitList p_clEnqueueBarrierWithWaitList
-#define clRetainEvent p_clRetainEvent
-#define clGetEventInfo p_clGetEventInfo
-#define clFlush p_clFlush
-#define clGetKernelWorkGroupInfo p_clGetKernelWorkGroupInfo
-
-static int load_opencl(void) {
-  static int done = 0, ok = 0;
-  if (done) return ok;
-  done = 1;
-  void *h = lib_open(OPENCL_LIB);
-  if (!h) { fprintf(stderr, "libcuda_arc: cannot load %s\n", OPENCL_LIB); return 0; }
-  ok = 1;
-#define LOAD_FN(f) p_##f = (__typeof__(p_##f))lib_sym(h, #f); if (!p_##f) { fprintf(stderr, "libcuda_arc: %s missing in %s\n", #f, OPENCL_LIB); ok = 0; }
-  CL_FUNCS(LOAD_FN)
-  return ok;
-}
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -93,13 +39,6 @@ typedef struct CUmod_st *CUmodule;
 typedef struct CUfunc_st *CUfunction;
 typedef struct CUstream_st *CUstream;
 typedef struct CUevent_st *CUevent;
-
-enum {
-  CUDA_SUCCESS = 0, CUDA_ERROR_INVALID_VALUE = 1, CUDA_ERROR_OUT_OF_MEMORY = 2, CUDA_ERROR_NOT_INITIALIZED = 3,
-  CUDA_ERROR_NO_DEVICE = 100, CUDA_ERROR_INVALID_DEVICE = 101, CUDA_ERROR_INVALID_IMAGE = 200,
-  CUDA_ERROR_INVALID_CONTEXT = 201, CUDA_ERROR_NOT_FOUND = 500, CUDA_ERROR_NOT_READY = 600,
-  CUDA_ERROR_LAUNCH_FAILED = 719, CUDA_ERROR_NOT_SUPPORTED = 801, CUDA_ERROR_UNKNOWN = 999
-};
 
 /* ---- sha256 (FIPS 180-4) ------------------------------------------------------------------------------------- */
 static const uint32_t K256[64] = {
@@ -146,25 +85,24 @@ static void sha256_hex(const void *data, size_t len, char out[65]) {
 }
 
 /* ---- state ---------------------------------------------------------------------------------------------------- */
+static const bca_backend *B;                                                    /* chosen at cuInit */
 struct CUctx_st { int dummy; };
-struct CUstream_st { cl_command_queue q; };
-struct CUevent_st { cl_event e; };
+struct CUstream_st { void *q; };
+struct CUevent_st { void *e; };
 /* kinds: legacy registry argkinds (p/i/f, 4-byte scalars, 1-D launches only). abi: translator `bca-abi` launch ABI
    (registry v2): q = 64-bit (pointer or integer), v<N>a<A> = N raw bytes by value, s<N> = N-byte scalar; hidden ntid,
-   dyn (__local block of the launch's sharedMemBytes), abort (device trap/printf buffer, checked at synchronisation). */
-struct CUfunc_st { cl_kernel k; char kinds[32]; int nargs; int v2; int psize[256]; char pkind[256]; int dyn, abort_; };
-struct CUmod_st { cl_program p; char spv[1600]; char *sigs; };
+   dyn (__local block of the launch's sharedMemBytes), abort (device trap/printf buffer, checked at synchronisation);
+   nontid = no hidden _ntid_x parameter (plain OpenCL C kernels, e.g. libcublas_arc's). */
+struct CUfunc_st { void *k; char kinds[32]; int nargs; int v2; int psize[256]; char pkind[256]; int dyn, abort_, nontid; };
+struct CUmod_st { void *p; char spv[1600]; char *sigs; int native; };
 
 static struct {
   int inited;
-  cl_platform_id plat;
-  cl_device_id dev;
-  cl_context ctx;
-  cl_command_queue q;
+  void *q;                                                                      /* null-stream queue */
   struct CUctx_st ctxobj;
   CUcontext current;
   char registry[1024];
-  cl_command_queue streams[1024]; int nstreams;
+  void *streams[1024]; int nstreams;
   size_t allocated;
   struct { void *p; size_t n; } *allocs; int nallocs, callocs;
 } G;
@@ -178,40 +116,36 @@ static size_t alloc_forget(void *p) {
   return 0;
 }
 
-static CUresult init_cl(void) {
+static CUresult init_backend(void) {
   if (G.inited) return CUDA_SUCCESS;
-  if (!load_opencl()) return CUDA_ERROR_NO_DEVICE;
-  const char *want = getenv("CUDA_ARC_DEVICE");
-  cl_device_type ty = (want && !strcmp(want, "cpu")) ? CL_DEVICE_TYPE_CPU : CL_DEVICE_TYPE_GPU;
-  cl_uint np = 0;
-  if (clGetPlatformIDs(0, NULL, &np) != CL_SUCCESS || np == 0) return CUDA_ERROR_NO_DEVICE;
-  cl_platform_id plats[16];
-  if (np > 16) np = 16;
-  clGetPlatformIDs(np, plats, NULL);
-  for (cl_uint i = 0; i < np && !G.dev; i++) {
-    cl_device_id d; cl_uint nd = 0;
-    if (clGetDeviceIDs(plats[i], ty, 1, &d, &nd) != CL_SUCCESS || nd == 0) continue;
-    char vendor[256] = "";
-    clGetDeviceInfo(d, CL_DEVICE_VENDOR, sizeof vendor, vendor, NULL);
-    if (strstr(vendor, "Intel")) { G.plat = plats[i]; G.dev = d; }
+  const char *want = getenv("CUDA_ARC_DEVICE"), *be = getenv("CUDA_ARC_BACKEND");
+  int cpu = want && !strcmp(want, "cpu");
+  CUresult rc;
+  if (be && *be && strcmp(be, "l0") && strcmp(be, "opencl")) {
+    fprintf(stderr, "libcuda_arc: CUDA_ARC_BACKEND=%s is not a backend (l0 | opencl)\n", be);
+    return CUDA_ERROR_NO_DEVICE;
   }
-  if (!G.dev) return CUDA_ERROR_NO_DEVICE;
-  cl_int err;
-  G.ctx = clCreateContext(NULL, 1, &G.dev, NULL, NULL, &err);
-  if (err != CL_SUCCESS) return CUDA_ERROR_UNKNOWN;
-  cl_queue_properties props[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
-  G.q = clCreateCommandQueueWithProperties(G.ctx, G.dev, props, &err);
-  if (err != CL_SUCCESS) return CUDA_ERROR_UNKNOWN;
+  if (be && !strcmp(be, "l0") && cpu)
+    fprintf(stderr, "libcuda_arc: CUDA_ARC_DEVICE=cpu forces the OpenCL backend (Level Zero has no CPU device)\n");
+  if (cpu || (be && !strcmp(be, "opencl"))) { B = &bca_backend_opencl; rc = B->init(cpu, 0); }
+  else if (be && !strcmp(be, "l0")) { B = &bca_backend_l0; rc = B->init(0, 0); }
+  else {                                                                        /* default: Level Zero GPU if present */
+    B = &bca_backend_l0; rc = B->init(0, 1);
+    if (rc != CUDA_SUCCESS) { B = &bca_backend_opencl; rc = B->init(0, 0); }
+  }
+  if (rc != CUDA_SUCCESS) return rc;
+  G.q = B->null_queue();
   const char *reg = getenv("CUDA_ARC_REGISTRY");
   snprintf(G.registry, sizeof G.registry, "%s", reg ? reg : "registry.txt");
   G.inited = 1;
   return CUDA_SUCCESS;
 }
 
-static cl_command_queue qof(CUstream s) { return s ? s->q : G.q; }
+static void *qof(CUstream s) { return s ? s->q : G.q; }
+static void finish_all(void) { B->finish(G.q); for (int i = 0; i < G.nstreams; i++) B->finish(G.streams[i]); }
 
 /* ---- init / device -------------------------------------------------------------------------------------------- */
-EXPORT CUresult cuInit(unsigned flags) { (void)flags; return init_cl(); }
+EXPORT CUresult cuInit(unsigned flags) { (void)flags; return init_backend(); }
 EXPORT CUresult cuDriverGetVersion(int *v) { if (!v) return CUDA_ERROR_INVALID_VALUE; *v = 12040; return CUDA_SUCCESS; }
 EXPORT CUresult cuDeviceGetCount(int *n) { if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED; *n = 1; return CUDA_SUCCESS; }
 EXPORT CUresult cuDeviceGet(CUdevice *d, int ord) {
@@ -222,36 +156,37 @@ EXPORT CUresult cuDeviceGet(CUdevice *d, int ord) {
 EXPORT CUresult cuDeviceGetName(char *name, int len, CUdevice d) {
   if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
   (void)d;
-  char n[256] = "";
-  clGetDeviceInfo(G.dev, CL_DEVICE_NAME, sizeof n, n, NULL);
-  snprintf(name, (size_t)len, "%s (Bare CUDA Arc)", n);
+  bca_devinfo di; B->devinfo(&di);
+  snprintf(name, (size_t)len, "%s (Bare CUDA Arc)", di.name);
   return CUDA_SUCCESS;
 }
 EXPORT CUresult cuDeviceTotalMem_v2(size_t *bytes, CUdevice d) {
-  (void)d; cl_ulong m = 0;
-  clGetDeviceInfo(G.dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof m, &m, NULL);
-  *bytes = (size_t)m; return CUDA_SUCCESS;
+  (void)d;
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  bca_devinfo di; B->devinfo(&di);
+  *bytes = (size_t)di.global_mem; return CUDA_SUCCESS;
 }
 EXPORT CUresult cuDeviceGetAttribute(int *v, int attrib, CUdevice d) {
   (void)d;
-  cl_uint cu = 0; size_t wg = 0;
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  bca_devinfo di; B->devinfo(&di);
   switch (attrib) {
-    case 1: clGetDeviceInfo(G.dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof wg, &wg, NULL); *v = (int)wg; return CUDA_SUCCESS; /* MAX_THREADS_PER_BLOCK */
-    case 10: *v = 32; return CUDA_SUCCESS;                                                                               /* WARP_SIZE */
-    case 16: clGetDeviceInfo(G.dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof cu, &cu, NULL); *v = (int)cu; return CUDA_SUCCESS; /* MULTIPROCESSOR_COUNT */
-    case 2: case 3: { size_t d[3] = {0}; clGetDeviceInfo(G.dev, CL_DEVICE_MAX_WORK_ITEM_SIZES, sizeof d, d, NULL); *v = (int)d[attrib - 2]; return CUDA_SUCCESS; }
+    case 1: *v = (int)di.max_wg; return CUDA_SUCCESS;                           /* MAX_THREADS_PER_BLOCK */
+    case 10: *v = 32; return CUDA_SUCCESS;                                       /* WARP_SIZE */
+    case 16: *v = (int)di.cus; return CUDA_SUCCESS;                              /* MULTIPROCESSOR_COUNT */
+    case 2: case 3: *v = (int)di.wi[attrib - 2]; return CUDA_SUCCESS;            /* MAX_BLOCK_DIM_X/Y */
     case 4: *v = 64; return CUDA_SUCCESS;                                        /* MAX_BLOCK_DIM_Z (CUDA's limit) */
     case 5: *v = 2147483647; return CUDA_SUCCESS;                                /* MAX_GRID_DIM_X */
     case 6: case 7: *v = 65535; return CUDA_SUCCESS;                             /* MAX_GRID_DIM_Y/Z */
-    case 8: case 97: case 81: { cl_ulong l = 0; clGetDeviceInfo(G.dev, CL_DEVICE_LOCAL_MEM_SIZE, sizeof l, &l, NULL); *v = (int)l; return CUDA_SUCCESS; } /* shared per block / opt-in / per MP */
-    case 9: { cl_ulong l = 0; clGetDeviceInfo(G.dev, CL_DEVICE_MAX_CONSTANT_BUFFER_SIZE, sizeof l, &l, NULL); *v = (int)l; return CUDA_SUCCESS; }
+    case 8: case 97: case 81: *v = (int)di.local_mem; return CUDA_SUCCESS;       /* shared per block / opt-in / per MP */
+    case 9: *v = (int)di.const_buf; return CUDA_SUCCESS;                         /* TOTAL_CONSTANT_MEMORY */
     case 12: case 82: *v = 65536; return CUDA_SUCCESS;                          /* registers per block / per MP */
-    case 13: { cl_uint mhz = 0; clGetDeviceInfo(G.dev, CL_DEVICE_MAX_CLOCK_FREQUENCY, sizeof mhz, &mhz, NULL); *v = (int)mhz * 1000; return CUDA_SUCCESS; } /* kHz */
-    case 19: { cl_bool u = 0; clGetDeviceInfo(G.dev, CL_DEVICE_HOST_UNIFIED_MEMORY, sizeof u, &u, NULL); *v = u ? 1 : 0; return CUDA_SUCCESS; } /* INTEGRATED */
+    case 13: *v = (int)di.clock_mhz * 1000; return CUDA_SUCCESS;                 /* kHz */
+    case 19: *v = di.unified ? 1 : 0; return CUDA_SUCCESS;                       /* INTEGRATED */
     case 20: case 83: case 89: *v = 0; return CUDA_SUCCESS;                      /* map host memory / managed / concurrent managed: not offered */
     case 31: *v = 1; return CUDA_SUCCESS;                                        /* CONCURRENT_KERNELS (in-order queues per stream) */
     case 33: case 34: case 50: *v = 0; return CUDA_SUCCESS;                      /* PCI bus / device / domain */
-    case 39: { size_t w = 0; clGetDeviceInfo(G.dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof w, &w, NULL); *v = (int)w * 2; return CUDA_SUCCESS; } /* threads per MP */
+    case 39: *v = (int)di.max_wg * 2; return CUDA_SUCCESS;                       /* threads per MP */
     case 75: *v = 7; return CUDA_SUCCESS;                                        /* COMPUTE_CAPABILITY_MAJOR: the sm_75 PTX we translate */
     case 76: *v = 5; return CUDA_SUCCESS;                                        /* COMPUTE_CAPABILITY_MINOR */
     case 102: *v = 0; return CUDA_SUCCESS;                                       /* VIRTUAL_MEMORY_MANAGEMENT_SUPPORTED: no (cuMem* VMM refused) */
@@ -267,48 +202,45 @@ EXPORT CUresult cuCtxCreate_v2(CUcontext *c, unsigned flags, CUdevice d) {
   if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
   G.current = &G.ctxobj; *c = G.current; return CUDA_SUCCESS;
 }
-EXPORT CUresult cuCtxDestroy_v2(CUcontext c) { (void)c; clFinish(G.q); G.current = NULL; return CUDA_SUCCESS; }
+EXPORT CUresult cuCtxDestroy_v2(CUcontext c) { (void)c; B->finish(G.q); G.current = NULL; return CUDA_SUCCESS; }
 EXPORT CUresult cuDevicePrimaryCtxRetain(CUcontext *c, CUdevice d) { return cuCtxCreate_v2(c, 0, d); }
 EXPORT CUresult cuDevicePrimaryCtxRelease_v2(CUdevice d) { (void)d; return CUDA_SUCCESS; }
 EXPORT CUresult cuCtxSetCurrent(CUcontext c) { G.current = c; return CUDA_SUCCESS; }
 EXPORT CUresult cuCtxGetCurrent(CUcontext *c) { *c = G.current; return CUDA_SUCCESS; }
 EXPORT CUresult cuCtxSynchronize(void) {
-  if (clFinish(G.q) != CL_SUCCESS) return CUDA_ERROR_LAUNCH_FAILED;
-  for (int i = 0; i < G.nstreams; i++) if (clFinish(G.streams[i]) != CL_SUCCESS) return CUDA_ERROR_LAUNCH_FAILED;
+  if (B->finish(G.q) != 0) return CUDA_ERROR_LAUNCH_FAILED;
+  for (int i = 0; i < G.nstreams; i++) if (B->finish(G.streams[i]) != 0) return CUDA_ERROR_LAUNCH_FAILED;
   return abort_check();
 }
 
-/* ---- memory (coarse-grain SVM: CUdeviceptr is a real device address) ----------------------------------------- */
+/* ---- memory (CUdeviceptr is a real device address) ------------------------------------------------------------ */
 EXPORT CUresult cuMemAlloc_v2(CUdeviceptr *p, size_t bytes) {
   if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
-  void *m = clSVMAlloc(G.ctx, CL_MEM_READ_WRITE, bytes ? bytes : 4, 0);
+  void *m = B->mem_alloc(bytes ? bytes : 4);
   if (m) { G.allocated += bytes; alloc_note(m, bytes); }
   if (!m) return CUDA_ERROR_OUT_OF_MEMORY;
   *p = (CUdeviceptr)(uintptr_t)m; return CUDA_SUCCESS;
 }
 EXPORT CUresult cuMemFree_v2(CUdeviceptr p) {
   if (!p) return CUDA_SUCCESS;
-  clFinish(G.q);
-  for (int i = 0; i < G.nstreams; i++) clFinish(G.streams[i]);                 /* CUDA: free waits for prior work */
+  finish_all();                                                                 /* CUDA: free waits for prior work */
   G.allocated -= alloc_forget((void *)(uintptr_t)p);
-  clSVMFree(G.ctx, (void *)(uintptr_t)p); return CUDA_SUCCESS;
+  B->mem_free((void *)(uintptr_t)p); return CUDA_SUCCESS;
 }
 EXPORT CUresult cuMemcpyHtoD_v2(CUdeviceptr dst, const void *src, size_t n) {
-  return clEnqueueSVMMemcpy(G.q, CL_TRUE, (void *)(uintptr_t)dst, src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->copy(G.q, 1, (void *)(uintptr_t)dst, src, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemcpyDtoH_v2(void *dst, CUdeviceptr src, size_t n) {
-  return clEnqueueSVMMemcpy(G.q, CL_TRUE, dst, (void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->copy(G.q, 1, dst, (void *)(uintptr_t)src, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, size_t n) {
-  return clEnqueueSVMMemcpy(G.q, CL_TRUE, (void *)(uintptr_t)dst, (void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->copy(G.q, 1, (void *)(uintptr_t)dst, (void *)(uintptr_t)src, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemsetD32_v2(CUdeviceptr dst, unsigned v, size_t n) {
-  return clEnqueueSVMMemFill(G.q, (void *)(uintptr_t)dst, &v, 4, n * 4, 0, NULL, NULL) == CL_SUCCESS && clFinish(G.q) == CL_SUCCESS
-             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->fill(G.q, (void *)(uintptr_t)dst, &v, 4, n * 4) == 0 && B->finish(G.q) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemsetD8_v2(CUdeviceptr dst, unsigned char v, size_t n) {
-  return clEnqueueSVMMemFill(G.q, (void *)(uintptr_t)dst, &v, 1, n, 0, NULL, NULL) == CL_SUCCESS && clFinish(G.q) == CL_SUCCESS
-             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->fill(G.q, (void *)(uintptr_t)dst, &v, 1, n) == 0 && B->finish(G.q) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 
 /* ---- small helpers -------------------------------------------------------------------------------------------- */
@@ -329,6 +261,25 @@ static const char *strstr_n(const char *s, const char *e, const char *w) {
   return NULL;
 }
 static void clReleaseKernel_(struct CUfunc_st *f) { free(f); }
+static unsigned char *read_file(const char *path, size_t *n) {                 /* NULL: missing / unreadable */
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
+  unsigned char *b = len >= 0 ? malloc(len ? (size_t)len : 1) : NULL;
+  if (!b || fread(b, 1, (size_t)len, f) != (size_t)len) { fclose(f); free(b); return NULL; }
+  fclose(f);
+  *n = (size_t)len;
+  return b;
+}
+/* registry-relative path: a relative `s` is resolved against the registry file's directory */
+static void reg_path(char *out, size_t cap, const char *s) {
+  const char *slash = strrchr(G.registry, '/');
+  const char *bslash = strrchr(G.registry, '\\');                               /* Windows paths */
+  if (bslash && (!slash || bslash > slash)) slash = bslash;
+  int absolute = s[0] == '/' || s[0] == '\\' || (s[0] && s[1] == ':');
+  if (!absolute && slash) snprintf(out, cap, "%.*s%c%s", (int)(slash - G.registry), G.registry, *slash, s);
+  else snprintf(out, cap, "%s", s);
+}
 
 /* ---- abort buffers: a launch of a kernel with device trap/printf gets a hidden buffer {flags, cursor, capacity,
    dropped} + printf records; it is checked when the host synchronises (CUDA reports a trap at the next sync too) -- */
@@ -336,15 +287,14 @@ static void clReleaseKernel_(struct CUfunc_st *f) { free(f); }
 static struct { void **buf; int n, cap; int sticky; } AB;
 static CUresult abort_check(void) {
   if (!AB.n) return AB.sticky ? CUDA_ERROR_LAUNCH_FAILED : CUDA_SUCCESS;
-  clFinish(G.q);
-  for (int i = 0; i < G.nstreams; i++) clFinish(G.streams[i]);
+  finish_all();
   for (int i = 0; i < AB.n; i++) {
     uint32_t h[4] = {0};
-    clEnqueueSVMMemcpy(G.q, CL_TRUE, h, AB.buf[i], sizeof h, 0, NULL, NULL);
+    B->copy(G.q, 1, h, AB.buf[i], sizeof h);
     if (h[0] & 1) { fprintf(stderr, "libcuda_arc: device trap (__trap / assert) in a kernel launch\n"); AB.sticky = 1; }
     if (h[0] & 2) fprintf(stderr, "libcuda_arc: device printf reached (%u bytes of records; text decoding needs the "
                           "module PTX, not wired into the runtime yet)\n", h[1]);
-    clSVMFree(G.ctx, AB.buf[i]);
+    B->abort_free(AB.buf[i]);
   }
   AB.n = 0;
   return AB.sticky ? CUDA_ERROR_LAUNCH_FAILED : CUDA_SUCCESS;
@@ -361,6 +311,22 @@ static size_t image_len(const void *image) {
   return strlen((const char *)image);                                          /* PTX text */
 }
 
+/* one module from SPIR-V (+ optional native device binary); takes ownership of sigs (" name=sig ..." form) */
+static CUresult module_create(const void *il, size_t n, const void *nat, size_t nn, const char *label, char *sigs,
+                              CUmodule *m) {
+  void *p = NULL; int native = 0;
+  CUresult rc = B->module_load(il, n, nat, nn, label, &p, &native);
+  if (rc != CUDA_SUCCESS) { free(sigs); return rc; }
+  struct CUmod_st *mod = calloc(1, sizeof *mod);
+  if (!mod) abort();
+  mod->p = p;
+  mod->native = native;
+  snprintf(mod->spv, sizeof mod->spv, "%s", label);
+  mod->sigs = sigs;
+  *m = mod;
+  return CUDA_SUCCESS;
+}
+
 EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
   if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
   if (!image || !m) return CUDA_ERROR_INVALID_VALUE;
@@ -368,20 +334,16 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
   sha256_hex(image, image_len(image), sha);
   FILE *f = fopen(G.registry, "r");
   if (!f) { fprintf(stderr, "libcuda_arc: no AOT registry at %s\n", G.registry); return CUDA_ERROR_NOT_SUPPORTED; }
-  char *line = NULL, spv[1600] = "", *sigs = NULL;
+  char *line = NULL, spv[1600] = "", nat[1600] = "", *sigs = NULL;
   int found = 0;
   while (read_line(f, &line)) {
     char h[80], s[512];
     int off = 0;
     if (sscanf(line, "%79s %511s %n", h, s, &off) >= 2 && !strcmp(h, sha)) {
       found = 1;
-      /* spv path relative to the registry's directory */
-      const char *slash = strrchr(G.registry, '/');
-      const char *bslash = strrchr(G.registry, '\\');                       /* Windows paths */
-      if (bslash && (!slash || bslash > slash)) slash = bslash;
-      int absolute = s[0] == '/' || s[0] == '\\' || (s[0] && s[1] == ':');
-      if (!absolute && slash) snprintf(spv, sizeof spv, "%.*s%c%s", (int)(slash - G.registry), G.registry, *slash, s);
-      else snprintf(spv, sizeof spv, "%s", s);
+      reg_path(spv, sizeof spv, s);                                             /* spv path relative to the registry */
+      char t[512]; int toff = 0;                                                /* registry v3: `@native=FILE` token */
+      if (sscanf(line + off, "%511s %n", t, &toff) >= 1 && !strncmp(t, "@native=", 8)) reg_path(nat, sizeof nat, t + 8);
       size_t sl = strlen(line + off);
       sigs = malloc(sl + 2); sigs[0] = ' '; memcpy(sigs + 1, line + off, sl + 1);
       break;
@@ -393,34 +355,22 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
     fprintf(stderr, "libcuda_arc: module %.16s has no AOT SPIR-V (no run-time translation by design)\n", sha);
     return CUDA_ERROR_NOT_SUPPORTED;
   }
+  size_t n = 0, nn = 0;
+  unsigned char *il = NULL, *nb = NULL;
   FILE *sf = fopen(spv, "rb");
   if (!sf) { free(sigs); return CUDA_ERROR_NOT_FOUND; }
-  fseek(sf, 0, SEEK_END); long n = ftell(sf); fseek(sf, 0, SEEK_SET);
-  unsigned char *il = malloc((size_t)n);
-  if (fread(il, 1, (size_t)n, sf) != (size_t)n) { fclose(sf); free(il); free(sigs); return CUDA_ERROR_INVALID_IMAGE; }
   fclose(sf);
-  cl_int err;
-  cl_program p = clCreateProgramWithIL(G.ctx, il, (size_t)n, &err);
-  free(il);
-  if (err != CL_SUCCESS) { free(sigs); return CUDA_ERROR_INVALID_IMAGE; }
-  if (clBuildProgram(p, 1, &G.dev, "", NULL, NULL) != CL_SUCCESS) {
-    char log[4096] = "";
-    clGetProgramBuildInfo(p, G.dev, CL_PROGRAM_BUILD_LOG, sizeof log, log, NULL);
-    fprintf(stderr, "libcuda_arc: build failed: %.400s\n", log);
-    clReleaseProgram(p); free(sigs);
-    return CUDA_ERROR_INVALID_IMAGE;
-  }
-  struct CUmod_st *mod = calloc(1, sizeof *mod);
-  mod->p = p;
-  snprintf(mod->spv, sizeof mod->spv, "%s", spv);
-  mod->sigs = sigs;
-  *m = mod;
-  return CUDA_SUCCESS;
+  if (!(il = read_file(spv, &n))) { free(sigs); return CUDA_ERROR_INVALID_IMAGE; }
+  if (B->wants_native && nat[0] && !(nb = read_file(nat, &nn)))
+    fprintf(stderr, "libcuda_arc: module %s: native binary %s unreadable\n", spv, nat);
+  CUresult rc = module_create(il, n, nb, nb ? nn : 0, spv, sigs, m);
+  free(il); free(nb);
+  return rc;
 }
 EXPORT CUresult cuModuleLoadDataEx(CUmodule *m, const void *image, unsigned n, void *opts, void **vals) {
   (void)n; (void)opts; (void)vals; return cuModuleLoadData(m, image);
 }
-EXPORT CUresult cuModuleUnload(CUmodule m) { if (m) { clReleaseProgram(m->p); free(m->sigs); free(m); } return CUDA_SUCCESS; }
+EXPORT CUresult cuModuleUnload(CUmodule m) { if (m) { B->module_unload(m->p); free(m->sigs); free(m); } return CUDA_SUCCESS; }
 EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name) {
   if (!m || !fn || !name) return CUDA_ERROR_INVALID_VALUE;
   char key[1024];
@@ -428,9 +378,8 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
   const char *s = strstr(m->sigs, key);
   if (!s) return CUDA_ERROR_NOT_FOUND;
   s += strlen(key);
-  cl_int err;
-  cl_kernel k = clCreateKernel(m->p, name, &err);
-  if (err != CL_SUCCESS) return CUDA_ERROR_NOT_FOUND;
+  void *k = B->kernel_create(m->p, name);
+  if (!k) return CUDA_ERROR_NOT_FOUND;
   struct CUfunc_st *f = calloc(1, sizeof *f);
   f->k = k;
   const char *e = s;
@@ -446,7 +395,7 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
       if (*s == ',') s++;
     }
     if (s < e && *s == '|') s++;
-    f->dyn = !!strstr_n(s, e, "dyn"); f->abort_ = !!strstr_n(s, e, "abort");
+    f->dyn = !!strstr_n(s, e, "dyn"); f->abort_ = !!strstr_n(s, e, "abort"); f->nontid = !!strstr_n(s, e, "nontid");
   } else {
     while (s < e && f->nargs < 31) f->kinds[f->nargs++] = *s++;
   }
@@ -460,35 +409,35 @@ static CUresult launch_v2(CUfunction f, unsigned gx, unsigned gy, unsigned gz, u
   if (extra) return CUDA_ERROR_NOT_SUPPORTED;                                   /* CU_LAUNCH_PARAM_BUFFER_* packing */
   if (!gx || !gy || !gz || !bx || !by || !bz) return CUDA_ERROR_INVALID_VALUE;
   if (shmem && !f->dyn) return CUDA_ERROR_INVALID_VALUE;                         /* no extern __shared__ to size */
-  cl_uint i = 0;
-  for (; i < (cl_uint)f->nargs; i++) {
-    cl_int rc;
+  unsigned i = 0;
+  for (; i < (unsigned)f->nargs; i++) {
+    int rc;
     if (!params || !params[i]) return CUDA_ERROR_INVALID_VALUE;
     if (f->pkind[i] == 'q') {
       /* 64-bit parameter declared as a global pointer: a device address or a plain integer (e.g. int64_t ne00) */
       void *v; memcpy(&v, params[i], 8);
-      rc = clSetKernelArgSVMPointer(f->k, i, v);
-    } else rc = clSetKernelArg(f->k, i, (size_t)f->psize[i], params[i]);       /* scalar / struct by value: raw bytes */
-    if (rc != CL_SUCCESS) { fprintf(stderr, "libcuda_arc: arg %u (%c%d) rejected: %d\n", i, f->pkind[i], f->psize[i], rc); return CUDA_ERROR_INVALID_VALUE; }
+      rc = B->arg_ptr(f->k, i, v);
+    } else rc = B->arg(f->k, i, (size_t)f->psize[i], params[i]);               /* scalar / struct by value: raw bytes */
+    if (rc != 0) { fprintf(stderr, "libcuda_arc: arg %u (%c%d) rejected: %d\n", i, f->pkind[i], f->psize[i], rc); return CUDA_ERROR_INVALID_VALUE; }
   }
-  cl_uint ntid = bx;
-  if (clSetKernelArg(f->k, i++, 4, &ntid) != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
-  if (f->dyn && clSetKernelArg(f->k, i++, shmem ? shmem : 16, NULL) != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+  uint32_t ntid = bx;
+  if (!f->nontid && B->arg(f->k, i++, 4, &ntid) != 0) return CUDA_ERROR_INVALID_VALUE;
+  if (f->dyn && B->arg(f->k, i++, shmem ? shmem : 16, NULL) != 0) return CUDA_ERROR_INVALID_VALUE;
   void *ab = NULL;
   if (f->abort_) {
-    ab = clSVMAlloc(G.ctx, CL_MEM_READ_WRITE, 16 + ABORT_CAP, 0);
+    ab = B->abort_alloc(16 + ABORT_CAP);
     if (!ab) return CUDA_ERROR_OUT_OF_MEMORY;
     uint32_t h[4] = {0, 0, ABORT_CAP, 0};
-    if (clEnqueueSVMMemFill(qof(st), ab, &h[0], 4, 16 + ABORT_CAP, 0, NULL, NULL) != CL_SUCCESS ||
-        clEnqueueSVMMemcpy(qof(st), CL_FALSE, (char *)ab + 8, &h[2], 4, 0, NULL, NULL) != CL_SUCCESS ||
-        clSetKernelArgSVMPointer(f->k, i++, ab) != CL_SUCCESS) { clSVMFree(G.ctx, ab); return CUDA_ERROR_INVALID_VALUE; }
-    clFinish(qof(st));                                                            /* the header write reads a stack value */
+    if (B->fill(qof(st), ab, &h[0], 4, 16 + ABORT_CAP) != 0 ||
+        B->copy(qof(st), 0, (char *)ab + 8, &h[2], 4) != 0 ||
+        B->arg_ptr(f->k, i++, ab) != 0) { B->abort_free(ab); return CUDA_ERROR_INVALID_VALUE; }
+    B->finish(qof(st));                                                         /* the header write reads a stack value */
     if (AB.n == AB.cap) { AB.cap = AB.cap ? 2 * AB.cap : 64; AB.buf = realloc(AB.buf, sizeof *AB.buf * (size_t)AB.cap); if (!AB.buf) abort(); }
     AB.buf[AB.n++] = ab;
   }
-  size_t gsz[3] = {(size_t)gx * bx, (size_t)gy * by, (size_t)gz * bz}, lsz[3] = {bx, by, bz};
-  cl_int rc = clEnqueueNDRangeKernel(qof(st), f->k, 3, NULL, gsz, lsz, 0, NULL, NULL);
-  if (rc != CL_SUCCESS) { fprintf(stderr, "libcuda_arc: enqueue failed: %d\n", rc); return CUDA_ERROR_LAUNCH_FAILED; }
+  const unsigned grid[3] = {gx, gy, gz}, block[3] = {bx, by, bz};
+  int rc = B->launch(qof(st), f->k, 3, grid, block);
+  if (rc != 0) { fprintf(stderr, "libcuda_arc: enqueue failed: %d\n", rc); return CUDA_ERROR_LAUNCH_FAILED; }
   return CUDA_SUCCESS;
 }
 
@@ -498,62 +447,57 @@ EXPORT CUresult cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned 
   if (f->v2) return launch_v2(f, gx, gy, gz, bx, by, bz, shmem, st, params, extra);
   if (gy != 1 || gz != 1 || by != 1 || bz != 1 || shmem != 0 || extra) return CUDA_ERROR_NOT_SUPPORTED;
   for (int i = 0; i < f->nargs; i++) {
-    cl_int rc;
-    if (f->kinds[i] == 'p') rc = clSetKernelArgSVMPointer(f->k, (cl_uint)i, (void *)(uintptr_t)*(CUdeviceptr *)params[i]);
-    else rc = clSetKernelArg(f->k, (cl_uint)i, 4, params[i]);                  /* 'i' int32 / 'f' float */
-    if (rc != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+    int rc;
+    if (f->kinds[i] == 'p') rc = B->arg_ptr(f->k, (unsigned)i, (void *)(uintptr_t)*(CUdeviceptr *)params[i]);
+    else rc = B->arg(f->k, (unsigned)i, 4, params[i]);                         /* 'i' int32 / 'f' float */
+    if (rc != 0) return CUDA_ERROR_INVALID_VALUE;
   }
-  cl_uint ntid = bx;                                                            /* blockDim-as-data (family ABI) */
-  if (clSetKernelArg(f->k, (cl_uint)f->nargs, 4, &ntid) != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
-  size_t gsz = (size_t)gx * bx, lsz = bx;
-  return clEnqueueNDRangeKernel(qof(st), f->k, 1, NULL, &gsz, &lsz, 0, NULL, NULL) == CL_SUCCESS
-             ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
+  uint32_t ntid = bx;                                                           /* blockDim-as-data (family ABI) */
+  if (B->arg(f->k, (unsigned)f->nargs, 4, &ntid) != 0) return CUDA_ERROR_INVALID_VALUE;
+  const unsigned grid[3] = {gx, 1, 1}, block[3] = {bx, 1, 1};
+  return B->launch(qof(st), f->k, 1, grid, block) == 0 ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
 }
 
 /* ---- streams / events ------------------------------------------------------------------------------------------ */
 EXPORT CUresult cuStreamCreate(CUstream *s, unsigned flags) {
-  (void)flags; cl_int err;
-  cl_queue_properties props[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
+  (void)flags; int err = 0;
   struct CUstream_st *st = calloc(1, sizeof *st);
-  st->q = clCreateCommandQueueWithProperties(G.ctx, G.dev, props, &err);
-  if (err != CL_SUCCESS) { free(st); return CUDA_ERROR_UNKNOWN; }
+  st->q = B->queue_create(&err);
+  if (err != 0) { free(st); return CUDA_ERROR_UNKNOWN; }
   if (G.nstreams < 1024) G.streams[G.nstreams++] = st->q;
   *s = st; return CUDA_SUCCESS;
 }
 EXPORT CUresult cuStreamDestroy_v2(CUstream s) {
   if (s) {
-    clFinish(s->q);
+    B->finish(s->q);
     for (int i = 0; i < G.nstreams; i++) if (G.streams[i] == s->q) { G.streams[i] = G.streams[--G.nstreams]; break; }
-    clReleaseCommandQueue(s->q); free(s);
+    B->queue_destroy(s->q); free(s);
   }
   return CUDA_SUCCESS;
 }
 EXPORT CUresult cuStreamSynchronize(CUstream s) {
-  if (clFinish(qof(s)) != CL_SUCCESS) return CUDA_ERROR_LAUNCH_FAILED;
+  if (B->finish(qof(s)) != 0) return CUDA_ERROR_LAUNCH_FAILED;
   return abort_check();
 }
 EXPORT CUresult cuStreamWaitEvent(CUstream s, CUevent e, unsigned flags) {
   (void)flags;
   if (!e || !e->e) return CUDA_SUCCESS;                                          /* never-recorded event: no wait */
-  return clEnqueueBarrierWithWaitList(qof(s), 1, &e->e, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->queue_wait_event(qof(s), e->e) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuEventCreate(CUevent *e, unsigned flags) { (void)flags; *e = calloc(1, sizeof(struct CUevent_st)); return CUDA_SUCCESS; }
-EXPORT CUresult cuEventDestroy_v2(CUevent e) { if (e) { if (e->e) clReleaseEvent(e->e); free(e); } return CUDA_SUCCESS; }
+EXPORT CUresult cuEventDestroy_v2(CUevent e) { if (e) { if (e->e) B->event_release(e->e); free(e); } return CUDA_SUCCESS; }
 EXPORT CUresult cuEventRecord(CUevent e, CUstream s) {
-  if (e->e) { clReleaseEvent(e->e); e->e = NULL; }
-  return clEnqueueMarkerWithWaitList(qof(s), 0, NULL, &e->e) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  if (e->e) { B->event_release(e->e); e->e = NULL; }
+  return B->event_record(qof(s), &e->e) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuEventSynchronize(CUevent e) {
   if (!e->e) return CUDA_SUCCESS;
-  if (clWaitForEvents(1, &e->e) != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+  if (B->event_wait(e->e) != 0) return CUDA_ERROR_INVALID_VALUE;
   return abort_check();
 }
 EXPORT CUresult cuEventElapsedTime(float *ms, CUevent a, CUevent b) {
-  cl_ulong ta = 0, tb = 0;
-  if (clGetEventProfilingInfo(a->e, CL_PROFILING_COMMAND_END, sizeof ta, &ta, NULL) != CL_SUCCESS ||
-      clGetEventProfilingInfo(b->e, CL_PROFILING_COMMAND_END, sizeof tb, &tb, NULL) != CL_SUCCESS)
-    return CUDA_ERROR_NOT_READY;
-  *ms = (float)((double)(tb - ta) / 1e6); return CUDA_SUCCESS;
+  if (!a->e || !b->e || B->event_elapsed(a->e, b->e, ms) != 0) return CUDA_ERROR_NOT_READY;
+  return CUDA_SUCCESS;
 }
 /* CUDA 13's <cuda.h> maps cuEventElapsedTime to the _v2 symbol */
 EXPORT CUresult cuEventElapsedTime_v2(float *ms, CUevent a, CUevent b) { return cuEventElapsedTime(ms, a, b); }
@@ -586,34 +530,56 @@ EXPORT CUresult cuMemUnmap(CUdeviceptr p, size_t sz) { (void)p; (void)sz; return
 EXPORT CUresult cuMemSetAccess(CUdeviceptr p, size_t sz, const void *d, size_t n) { (void)p; (void)sz; (void)d; (void)n; return CUDA_ERROR_NOT_SUPPORTED; }
 EXPORT CUresult cuMemGetAllocationGranularity(size_t *g, const void *prop, int opt) { (void)g; (void)prop; (void)opt; return CUDA_ERROR_NOT_SUPPORTED; }
 
-/* ---- generic + async memory (SVM memcpy accepts device and host pointers on either side) ------------------------ */
+/* ---- generic + async memory (both backends accept device and host pointers on either side) ---------------------- */
 EXPORT CUresult cuMemcpyAsync(CUdeviceptr dst, CUdeviceptr src, size_t n, CUstream s) {
   if (!n) return CUDA_SUCCESS;
-  return clEnqueueSVMMemcpy(qof(s), CL_FALSE, (void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS
-             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->copy(qof(s), 0, (void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemcpy(CUdeviceptr dst, CUdeviceptr src, size_t n) {
   if (!n) return CUDA_SUCCESS;
-  return clEnqueueSVMMemcpy(G.q, CL_TRUE, (void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS
-             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->copy(G.q, 1, (void *)(uintptr_t)dst, (const void *)(uintptr_t)src, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemsetD8Async(CUdeviceptr dst, unsigned char v, size_t n, CUstream s) {
   if (!n) return CUDA_SUCCESS;
-  return clEnqueueSVMMemFill(qof(s), (void *)(uintptr_t)dst, &v, 1, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+  return B->fill(qof(s), (void *)(uintptr_t)dst, &v, 1, n) == 0 ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
 }
 EXPORT CUresult cuMemGetInfo_v2(size_t *free_b, size_t *total) {
-  cl_ulong m = 0;
-  clGetDeviceInfo(G.dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof m, &m, NULL);
-  *total = (size_t)m; *free_b = (size_t)m > G.allocated ? (size_t)m - G.allocated : 0;
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  bca_devinfo di; B->devinfo(&di);
+  size_t m = (size_t)di.global_mem;
+  *total = m; *free_b = m > G.allocated ? m - G.allocated : 0;
   return CUDA_SUCCESS;
 }
 
 /* ---- private hooks for libcudart_arc / libcublas_arc (same process, one device state) ----------------------- */
-EXPORT void *bca_cl_context(void) { return G.ctx; }
-EXPORT void *bca_cl_device(void) { return G.dev; }
-EXPORT void *bca_cl_queue(CUstream s) { return qof(s); }
+EXPORT void *bca_cl_context(void) { return B && B->cl_context ? B->cl_context() : NULL; }   /* OpenCL backend only */
+EXPORT void *bca_cl_device(void) { return B && B->cl_device ? B->cl_device() : NULL; }
+EXPORT void *bca_cl_queue(CUstream s) { return B == &bca_backend_opencl ? qof(s) : NULL; }
 EXPORT int bca_is_device_ptr(const void *p) {                                     /* inside any live cuMemAlloc block */
   uintptr_t a = (uintptr_t)p;
   for (int i = 0; i < G.nallocs; i++) if (a >= (uintptr_t)G.allocs[i].p && a < (uintptr_t)G.allocs[i].p + G.allocs[i].n) return 1;
   return 0;
 }
+/* pinned host memory for cudaMallocHost: 1 = allocated by the backend (Level Zero zeMemAllocHost), 0 = the backend
+   offers none (OpenCL: the runtime keeps page-aligned host memory), -1 = out of memory */
+EXPORT int bca_host_alloc(void **p, size_t n) {
+  if (!G.inited || !B->host_alloc) return 0;
+  void *m = B->host_alloc(n ? n : 1);
+  if (!m) return -1;
+  *p = m; return 1;
+}
+EXPORT void bca_host_free(void *p) { if (G.inited && B->host_free) { finish_all(); B->host_free(p); } }
+/* a module from SPIR-V embedded in a library (libcublas_arc), with its kernel signatures in registry v2 form
+   ("name=kinds|hidden name=..."; `|nontid` for plain OpenCL C kernels); launched through cuLaunchKernel */
+EXPORT CUresult bca_module_load_spirv(const void *spv, size_t n, const char *sigs, CUmodule *out) {
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  if (!spv || !n || !sigs || !out) return CUDA_ERROR_INVALID_VALUE;
+  size_t sl = strlen(sigs);
+  char *s = malloc(sl + 2);
+  if (!s) return CUDA_ERROR_OUT_OF_MEMORY;
+  s[0] = ' '; memcpy(s + 1, sigs, sl + 1);
+  return module_create(spv, n, NULL, 0, "(embedded SPIR-V)", s, out);
+}
+/* which image a module was loaded from: "native" (registry @native binary, Level Zero), "spirv" */
+EXPORT const char *bca_module_format(CUmodule m) { return !m ? NULL : m->native ? "native" : "spirv"; }
+EXPORT const char *bca_backend_name(void) { return B ? B->name : NULL; }
