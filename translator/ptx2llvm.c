@@ -375,6 +375,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
       { "and.b32", "and" }, { "or.b32", "or" }, { "xor.b32", "xor" },
       { "shl.b32", "shl" }, { "shr.u32", "lshr" }, { "shr.b32", "lshr" }, { "shr.s32", "ashr" },
       { "and.b64", "and" }, { "or.b64", "or" }, { "shl.b64", "shl" }, { "shr.u64", "lshr" },
+      { "div.u32", "udiv" }, { "div.s32", "sdiv" }, { "rem.u32", "urem" }, { "rem.s32", "srem" },
       { "add.f32", "fadd" }, { "sub.f32", "fsub" }, { "mul.f32", "fmul" },
       { "add.rn.f32", "fadd" }, { "sub.rn.f32", "fsub" }, { "mul.rn.f32", "fmul" },
     };
@@ -388,6 +389,33 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
       CK(put_val(c, o1, ty, r));
       return 0;
     }
+  }
+  if (!strcmp(op, "bfi.b32")) {
+    /* bfi.b32 d, a, b, pos, len: insert a[len-1:0] into b at pos (pos/len use their low 8 bits) */
+    if (ntok < 6) { snprintf(c->fail, 160, "bfi.b32 operand count"); return 2; }
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int ps = get_val(c, o4, "i32"); CK(ps);
+    int ln = get_val(c, tok[5], "i32"); CK(ln);
+    int t = c->tmp;
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 255\n", t, ps);
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 255\n", t + 1, ln);
+    sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", t + 2, t);
+    sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", t + 3, t + 1);
+    sb_put(&c->out, "  %%t%d = shl i64 1, %%t%d\n", t + 4, t + 3);
+    sb_put(&c->out, "  %%t%d = sub i64 %%t%d, 1\n", t + 5, t + 4);                    /* (1<<len)-1 */
+    sb_put(&c->out, "  %%t%d = shl i64 %%t%d, %%t%d\n", t + 6, t + 5, t + 2);         /* mask << pos */
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", t + 7, t + 6);              /* mask */
+    sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", t + 8, a);
+    sb_put(&c->out, "  %%t%d = shl i64 %%t%d, %%t%d\n", t + 9, t + 8, t + 2);
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", t + 10, t + 9);             /* a << pos */
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", t + 11, t + 10, t + 7);
+    sb_put(&c->out, "  %%t%d = xor i32 %%t%d, -1\n", t + 12, t + 7);
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", t + 13, b, t + 12);
+    sb_put(&c->out, "  %%t%d = or i32 %%t%d, %%t%d\n", t + 14, t + 13, t + 11);
+    c->tmp = t + 15;
+    CK(put_val(c, o1, "i32", t + 14));
+    return 0;
   }
   if (!strcmp(op, "fma.rn.f32") || !strcmp(op, "mad.f32") || !strcmp(op, "mad.rn.f32")) {
     int a = get_val(c, o2, "float"); CK(a);
@@ -593,6 +621,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *nl = strchr(p, '\n');
     if (!nl || nl > sig_end) nl = sig_end;
     size_t len = (size_t)(nl - p);
+    while (p < nl && (*p == ' ' || *p == '\t')) { p++; len--; }   /* nvcc indents with tabs */
     if (len > 0 && len < LINE_MAX && strncmp(p, ".param", 6) == 0) {
       char line[LINE_MAX];
       memcpy(line, p, len); line[len] = 0;

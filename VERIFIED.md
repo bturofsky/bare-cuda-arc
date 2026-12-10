@@ -151,3 +151,20 @@ runtime (CPU device — Iris Xe GPU pending). Every output word compared.
 `test/test_ab_normalise.py`): cuobjdump dump headers dropped; `.target` -> `sm_75`; pre-Volta `shfl` -> `shfl.sync`
 full mask; and two hand-authored-fixture defects made valid without changing values (`add.s64` with a 32-bit
 register holding an immediate; `.reg %r<6>` used up to `%r6`). The Intel side translates the ORIGINAL fixtures.
+
+## 11. 2026-12-10 — GEMM: an nvcc-compiled CUDA SGEMM kernel, translated, bitwise equal to the RTX 8000
+
+`cuda/sgemm.cu` (16x16 `__shared__` tiled SGEMM, `__syncthreads`, `fmaf`) compiled by **nvcc 13.0 -O3 -arch=sm_75**
+(`fixtures/suites/sgemm.ptx`, real compiler output: `div.u32`, `bfi.b32`, 32 `ld.shared.f32`, 16 `fma.rn.f32`, tab-
+indented params — each handled by the translator). 512 x 512 x 512, seeded inputs in [-1, 1]:
+
+| Arm | sum(C) | max abs err vs float64 | max rel err |
+|---|---|---|---|
+| float64 truth (numpy) | 2982.739709 | — | — |
+| the PTX on Quadro RTX 8000 (CUDA driver API) | 2982.739740 | 3.127e-05 | 1.386e-05 |
+| **translated SPIR-V on Intel OpenCL (CPU device)** | **2982.739740** | **3.127e-05** | **1.386e-05** |
+| NVIDIA cuBLAS fp32 (torch, TF32 off) on RTX 8000 | 2982.739948 | 1.946e-05 | 1.362e-05 |
+
+RTX 8000 vs Intel: **262,144 / 262,144 words bitwise identical** (sha256:16 `871f1d45daf23fbf`). The kernel itself
+runs on Intel — no vendor BLAS substitution — and is as accurate as cuBLAS. `cl_suites gemm` (128^3) checks every
+element vs float64 (max rel 2.9e-6). Records updated in `evidence/` (12 cases). Iris Xe GPU run pending.

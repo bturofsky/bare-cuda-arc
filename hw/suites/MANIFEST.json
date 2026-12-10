@@ -45,6 +45,10 @@
    "bytes": 1520,
    "sha256": "d8f24307fdb50ee48e8f6ff1d8e9825a5d3f103d75fc830d56d859ec64d23d90"
   },
+  "sgemm.spv": {
+   "bytes": 7832,
+   "sha256": "87d8ded285a5f0f90fa429730f00e78e0d7478fb2f37554c6f20335cdac01dea"
+  },
   "shflTest.spv": {
    "bytes": 1748,
    "sha256": "97d0c93bc3ba4e1cd6bdc390bebb502999fce28386e620807ffbbdd7e4821b05"

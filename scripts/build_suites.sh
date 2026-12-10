@@ -30,6 +30,7 @@ build warpScan   $S/shfl_reduce.ptx _Z8warpScanPfS_i
 build sel64Off   $S/shfl_reduce.ptx _Z7sel64OffPfS_i
 build shflTest   $S/shfl_sel.ptx _Z8shflTestPfS_i
 build selpTest   $S/shfl_sel.ptx _Z8selpTestPfS_i
+build sgemm      $S/sgemm.ptx sgemm          # real nvcc 13.0 -O3 output (cuda/sgemm.cu)
 for fb in real zstd deflate; do
   ./scan/arcscan fixtures/vectorAdd.$fb.fatbin --emit-ptx "$T/$fb.ptx" >/dev/null
   build "fatbin_$fb" "$T/$fb.ptx" _Z9vectorAddPKfS0_Pfi

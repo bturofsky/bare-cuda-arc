@@ -1,7 +1,7 @@
 {
  "backend": "cuda",
  "device": "Quadro RTX 8000",
- "utc": "2026-12-10T03:49:03Z",
+ "utc": "2026-12-10T03:51:31Z",
  "cases": {
   "vectorAdd_1M": {
    "bytes": 4000012,
@@ -46,6 +46,10 @@
   "selpTest": {
    "bytes": 4096,
    "sha256": "72e085e736e6e8f09f821b85f90387ed65b1f8835cb0bad02da24ab2debce416"
+  },
+  "sgemm_512": {
+   "bytes": 1048576,
+   "sha256": "871f1d45daf23fbf21d228b2b1171fd5db2a836a840bb54c1357ada3f309d92e"
   }
  },
  "note": "cuda backend loads PTX via nv_normalise (dump headers dropped; sm_75 target; pre-Volta shfl -> shfl.sync full mask; add.s64 32-bit-immediate register -> immediate; .reg counts widened to cover uses)"

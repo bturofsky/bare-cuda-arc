@@ -159,11 +159,11 @@ spirv-dis hw/iris-xe/vectorAdd.spv | grep -qE "get_global_id|GlobalInvocationId"
 spirv-dis hw/iris-xe/vectorAdd_prefix.spv | grep -qE "get_global_id|GlobalInvocationId" && ok "R4 pre-fix artifact carries the old get_global_id lowering (must fail on hardware)" || bad "R4 artifact is not the pre-fix lowering"
 
 hr "on-device suite artifacts (hardware-free build + structure)"
-bash scripts/build_suites.sh >/dev/null 2>&1 && ok "all 11 suite kernels + 3 fatbin modules translate, optimise, convert and spirv-val clean" || bad "suite artifact build"
-python3 - <<'PY' && ok "hw/suites MANIFEST sha256 matches every artifact (14)" || bad "hw/suites MANIFEST mismatch"
+bash scripts/build_suites.sh >/dev/null 2>&1 && ok "all 12 suite kernels (incl. nvcc 13 -O3 SGEMM) + 3 fatbin modules translate, optimise, convert and spirv-val clean" || bad "suite artifact build"
+python3 - <<'PY' && ok "hw/suites MANIFEST sha256 matches every artifact (15)" || bad "hw/suites MANIFEST mismatch"
 import hashlib, json
 m = json.load(open("hw/suites/MANIFEST.json"))
-assert len(m["files"]) == 14
+assert len(m["files"]) == 15
 assert all(hashlib.sha256(open("hw/suites/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
 PY
 [ "$(spirv-dis hw/suites/multi.spv | grep -c OpEntryPoint)" = 2 ] && ok "multi.spv: two kernels in ONE module" || bad "multi.spv entry points"
@@ -175,10 +175,10 @@ assert S.bad([1.0, 2.0], [1.0, 2.0]) == 0 and S.bad([1.0, 3.0], [1.0, 2.0]) == 1
 PY
 
 python3 test/test_ab_normalise.py >/dev/null && ok "A/B NVIDIA-side PTX normaliser: only the documented semantics-preserving rewrites" || bad "A/B normaliser"
-python3 - <<'PY' && ok "recorded A/B: 11/11 cases bitwise identical, Quadro RTX 8000 vs Intel OpenCL (evidence/)" || bad "recorded A/B evidence"
+python3 - <<'PY' && ok "recorded A/B: 12/12 cases (incl. SGEMM 512^3) bitwise identical, Quadro RTX 8000 vs Intel OpenCL (evidence/)" || bad "recorded A/B evidence"
 import json
 a = json.load(open("evidence/ab_rtx8000_20261210.json")); b = json.load(open("evidence/ab_intel_cpu_runtime_20261210.json"))
-assert "RTX 8000" in a["device"] and len(a["cases"]) == 11 and all(a["cases"][k]["sha256"] == b["cases"][k]["sha256"] for k in a["cases"])
+assert "RTX 8000" in a["device"] and len(a["cases"]) == 12 and "sgemm_512" in a["cases"] and all(a["cases"][k]["sha256"] == b["cases"][k]["sha256"] for k in a["cases"])
 PY
 
 hr "summary"

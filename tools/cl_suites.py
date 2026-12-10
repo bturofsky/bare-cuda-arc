@@ -16,6 +16,7 @@ OpenCL API and checks EVERY output element against CPU truth. Exit 0 only if all
   shfl      ISA-exact shuffles: butterfly warp-sum, inclusive scan (up + d|p predicate, @p adds), selp.u64 address
   simd      shfl.idx lane-0 broadcast; selp.f32 with a 0f00000000 immediate
   stream    non-blocking enqueue + event wait; GPU timestamps -> elapsed > 0
+  gemm      nvcc-compiled tiled shared-memory SGEMM, translated: 128^3, every element vs float64 truth
   isa_cache device binary saved from the first build (CL_PROGRAM_BINARIES) and reloaded with
             clCreateProgramWithBinary: identical results, load time recorded
 Device for the suites: the Intel OpenCL device (GPU by default; --device cpu = Intel's CPU runtime, a functional
@@ -255,8 +256,23 @@ def s_isa_cache(D):
             "binary_load_ms": round(t_bin * 1e3, 2), "mismatches": [m1, m2]}
 
 
+def s_gemm(D):
+    """nvcc-compiled 16x16 shared-memory tiled SGEMM (cuda/sgemm.cu), translated: N = 128, every element vs float64."""
+    p, _ = D.program("sgemm.spv"); n = 128
+    A, B = rnd_floats(n * n, 15, -1, 1), rnd_floats(n * n, 16, -1, 1)
+    (Cm,), ms = D.launch(p, "sgemm", [("in", C.c_float, A), ("in", C.c_float, B), ("out", C.c_float, n * n), ("i32", n)], (n // 16) ** 2, 256)
+    worst = 0.0
+    for i in range(n):
+        Ar = A[i * n:(i + 1) * n]
+        for j in range(n):
+            t = sum(Ar[k] * B[k * n + j] for k in range(n))
+            worst = max(worst, abs(Cm[i * n + j] - t) / max(1.0, abs(t)))
+    return {"ok": worst < 1e-5, "max_rel_err_vs_float64": worst, "gpu_ms": ms, "checked": f"{n}x{n}x{n}, all {n*n} elements"}
+
+
 SUITES = {"launch": s_launch, "realfat": s_realfat, "compress": s_compress, "multi": s_multi, "loop": s_loop,
-          "reduce": s_reduce, "pool": s_pool, "shfl": s_shfl, "simd": s_simd, "stream": s_stream, "isa_cache": s_isa_cache}
+          "reduce": s_reduce, "pool": s_pool, "shfl": s_shfl, "simd": s_simd, "stream": s_stream, "isa_cache": s_isa_cache,
+          "gemm": s_gemm}
 
 
 def main(argv):
