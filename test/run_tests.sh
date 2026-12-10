@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_tests.sh — the v0 acceptance harness for Bare CUDA Arc.
+# run_tests.sh â€” the v0 acceptance harness for Bare CUDA Arc.
 # Structured PASS/FAIL runner, non-zero exit on any failure. Same discipline
 # as the Bare CUDA Metal / ROCm siblings: nothing passes by intention.
 set -uo pipefail
@@ -28,7 +28,6 @@ hr "translator: PTX -> LLVM IR (spir64)"
 ./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > build/va.ll 2>/dev/null
 check "fixture PTX translates (exit 0)" $?
 "$OPTB" -O2 -disable-output build/va.ll 2>/dev/null
-echo "  [debug] OPTB=$OPTB rc=$?" >&2
 check "emitted IR passes opt verification" $?
 "$OPTB" -O2 -o build/va.opt.ll build/va.ll 2>/dev/null
 check "opt -O2 pipeline runs" $?
@@ -97,7 +96,7 @@ spirv-dis build/arc-a770/va.spv > build/va.spvasm 2>/dev/null
 grep -q "BuiltIn LocalInvocationId" build/va.spvasm && ok "tid.x lowers to the LocalInvocationId BuiltIn (position within the block)" || bad "LocalInvocationId BuiltIn missing"
 grep -q "BuiltIn WorkgroupId" build/va.spvasm && ok "ctaid.x lowers to the WorkgroupId BuiltIn" || bad "WorkgroupId BuiltIn missing"
 grep -q "OpTypePointer Input %v3ulong" build/va.spvasm && ! grep -q "OpTypePointer Input %v3uint" build/va.spvasm && ok "work-item BuiltIns are 64-bit (size_t under Physical64)" || bad "32-bit work-item BuiltIn under Physical64 (crashes Intel's compiler)"
-! grep -qE "get_global_id|GlobalInvocationId" build/va.spvasm && ok "no global id on the tid.x path (would double-count the block offset)" || bad "global id present: blockIdx*blockDim + global id double-counts"
+! grep -qE "get_global_id|InvocationId|WorkgroupId" build/va.spvasm && ok "no global id on the tid.x path (would double-count the block offset)" || bad "global id present: blockIdx*blockDim + global id double-counts"
 grep -q "CrossWorkgroup" build/va.spvasm && ok "global storage = CrossWorkgroup" || bad "storage class wrong"
 
 # negative: validator must reject a non-SPIR-V file
@@ -136,7 +135,7 @@ rc=$?
 grep -c "PASS" build/negarc.txt | head -1 | sed 's/^/    passed cases: /'
 [ $rc -eq 0 ] && ok "all hostile inputs produce the named hard-fail contract" || bad "negative inventory failed"
 
-hr "ISA cache — the sanctioned thin path (F4/A2)"
+hr "ISA cache â€” the sanctioned thin path (F4/A2)"
 make --no-print-directory tools/isa_cache.bin > /dev/null 2>&1
 check "isa_cache builds warning-free" $?
 out=$(./tools/isa_cache.bin 2>&1); rc=$?
@@ -194,7 +193,7 @@ PY
 if echo '#include <CL/cl.h>' | ${CC:-cc} -E -x c - >/dev/null 2>&1 && echo 'int main(void){return 0;}' | ${CC:-cc} -x c - -o build/cltest -l:libOpenCL.so.1 >/dev/null 2>&1; then
   make -s shim >/dev/null 2>&1 && ok "libcuda_arc builds -Werror as libcuda.so.1" || bad "libcuda_arc build"
 else
-  ok "libcuda_arc build skipped here (no OpenCL 3.0 headers/ICD loader on this host — built on the Linux host)"
+  ok "libcuda_arc build skipped here (no OpenCL 3.0 headers/ICD loader on this host â€” built on the Linux host)"
 fi
 python3 - <<'PY' && ok "recorded same-binary A/B: NVIDIA libcuda and libcuda_arc print identical output hashes, both PASS (evidence/)" || bad "recorded shim A/B"
 t = open("evidence/shim_same_binary_20261210.txt").read()
@@ -205,7 +204,7 @@ PY
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"
 if [ "$FAIL" -eq 0 ]; then
-  printf '  \033[32mV0 GATE: ALL GREEN — SPIR-V AOT lane verified end-to-end\033[0m\n'
+  printf '  \033[32mV0 GATE: ALL GREEN â€” SPIR-V AOT lane verified end-to-end\033[0m\n'
   exit 0
 fi
 printf '  \033[31mV0 GATE: FAILURES ABOVE\033[0m\n'
