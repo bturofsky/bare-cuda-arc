@@ -1,0 +1,16 @@
+{
+ "target": "iris-xe",
+ "spirv_max": "1.5",
+ "source": "fixtures/pf/pf_kernels.ptx",
+ "ptx_sha256": "0cbfcc29de573792dc43fb46a1c79f5321bb49fcc4582277ae068fb1b8034daf",
+ "files": {
+  "k_printf.spv": {
+   "bytes": 69880,
+   "sha256": "96f3d692336d41c5272371599c5fb661fa1884bd5ac34abefa1ab21c699ae718"
+  },
+  "k_printf_mt.spv": {
+   "bytes": 5180,
+   "sha256": "ca2d463f5da1f3e3a62f76cebe3b14cf12504723598d160732eccae85e7019a8"
+  }
+ }
+}

@@ -248,6 +248,21 @@ open("build/m2b_badcall.ptx", "w").write(bad)
 r = subprocess.run(["./translator/ptx2llvm.bin", "build/m2b_badcall.ptx", "k_trap"], capture_output=True, text=True)
 assert r.returncode == 2 and "only vprintf" in r.stderr, r.stderr[-200:]
 PY
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
+python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"
+import hashlib, json, subprocess, sys
+m = json.load(open("hw/pf/MANIFEST.json"))
+assert len(m["files"]) == 2 and all(hashlib.sha256(open("hw/pf/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+for f in m["files"]:
+    dis = subprocess.run(["spirv-dis", "hw/pf/" + f], capture_output=True, text=True).stdout
+    assert "Float64" not in dis and "OpTypeFloat 64" not in dis, f
+ref, bca = "evidence/pf_ref_rtx8000_20261210.txt", "evidence/pf_bca_intel_cpu_runtime_20261210.txt"
+r = subprocess.run([sys.executable, "tools/pf_ab.py", "compare", ref, bca], capture_output=True, text=True)
+assert r.returncode == 0 and "ALL PRINTF OUTPUT IDENTICAL" in r.stdout, r.stdout
+bad = open(bca, "rb").read().replace(b"0x1.921fb6p+1", b"0x1.921fb7p+1")
+open("build/pf_bad.txt", "wb").write(bad)
+assert subprocess.run([sys.executable, "tools/pf_ab.py", "compare", ref, "build/pf_bad.txt"], capture_output=True).returncode == 1
+PY
 python3 - <<'PY' && ok "Iris Xe GPU record: A/B 12/12 bitwise vs RTX 8000 at 971715e and de726db, 13/13 suites, suite 1 PASS with R3 control + R4 red (evidence/)" || bad "Iris Xe GPU evidence"
 import json
 ref = json.load(open("evidence/ab_rtx8000_20261210.json"))["cases"]

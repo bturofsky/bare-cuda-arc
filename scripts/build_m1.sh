@@ -12,7 +12,7 @@ OUT=hw/$SET; mkdir -p "$OUT"; T=$(mktemp -d)
 make -s translator/ptx2llvm.bin >/dev/null
 for k in $KERNELS; do
   ./translator/ptx2llvm.bin fixtures/$SET/${SET}_kernels.ptx "$k" > "$T/$k.ll"
-  "$LLVM_BIN/opt" -O2 -o "$T/$k.bc" "$T/$k.ll" 2>/dev/null
+  "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/$k.bc" "$T/$k.ll" 2>/dev/null
   llvm-spirv --spirv-max-version="$SPIRV_MAX" --spirv-ext=+SPV_INTEL_subgroups "$T/$k.bc" -o "$OUT/$k.spv"
   spirv-val --target-env "spv$SPIRV_MAX" "$OUT/$k.spv"
 done

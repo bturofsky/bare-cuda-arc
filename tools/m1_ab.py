@@ -140,7 +140,9 @@ class Intel:
         abort_m = None
         if kernel in ABORT_KERNELS:   # hidden __bca_abort: bit 0 device trap, bit 1 device printf reached
             i += 1
-            abort_m = cl.clCreateBuffer(R.ctx, 0x1 | H.CL_MEM_COPY_HOST_PTR, 4, C.create_string_buffer(4), C.byref(err))
+            nb_ab = getattr(self, "abort_bytes", 16)      # header {flags, cursor, capacity, dropped} + printf records
+            init_ab = C.create_string_buffer(struct.pack("<4I", 0, 0, nb_ab - 16, 0), nb_ab)
+            abort_m = cl.clCreateBuffer(R.ctx, 0x1 | H.CL_MEM_COPY_HOST_PTR, nb_ab, init_ab, C.byref(err))
             cl.check(err.value, "abort buffer"); mems.append(abort_m)
             h2 = C.c_void_p(abort_m); cl.check(cl.clSetKernelArg(k, i, C.sizeof(C.c_void_p), C.byref(h2)), "__bca_abort")
         sz = C.c_size_t
@@ -153,8 +155,9 @@ class Intel:
             res.append(buf.raw)
         self.last_abort = None
         if abort_m is not None:
-            ab = C.create_string_buffer(4); cl.check(cl.clEnqueueReadBuffer(R.q, abort_m, 1, 0, 4, ab, 0, None, None), "read abort")
-            self.last_abort = struct.unpack("<I", ab.raw)[0]
+            nb_ab = getattr(self, "abort_bytes", 16)
+            ab = C.create_string_buffer(nb_ab); cl.check(cl.clEnqueueReadBuffer(R.q, abort_m, 1, 0, nb_ab, ab, 0, None, None), "read abort")
+            self.last_abort = struct.unpack_from("<I", ab.raw, 0)[0]; self.last_abort_buffer = ab.raw
         for m in mems:
             cl.clReleaseMemObject(m)
         cl.clReleaseKernel(k); cl.clReleaseProgram(prog)

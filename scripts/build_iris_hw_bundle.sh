@@ -23,7 +23,7 @@ sed -e 's/"%tid.x") ? "_Z12get_local_idj"/"%tid.x") ? "_Z13get_global_idj"/' \
 cp translator/ptx2llvm_main.c "$T/"
 ${CC:-cc} -O2 -std=c11 -o "$T/ptx2llvm.bin" "$T/ptx2llvm.c" "$T/ptx2llvm_main.c"
 "$T/ptx2llvm.bin" fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > "$T/v.ll"
-"$LLVM_BIN/opt" -O2 -o "$T/v.opt.ll" "$T/v.ll" 2>/dev/null
+"$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/v.opt.ll" "$T/v.ll" 2>/dev/null
 llvm-spirv --spirv-max-version=$SPIRV_MAX "$T/v.opt.ll" -o hw/iris-xe/vectorAdd_prefix.spv
 spirv-val --target-env spv$SPIRV_MAX hw/iris-xe/vectorAdd.spv
 spirv-val --target-env spv$SPIRV_MAX hw/iris-xe/vectorAdd_prefix.spv

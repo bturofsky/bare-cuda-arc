@@ -409,3 +409,23 @@ Quadro RTX 8000 vs Intel OpenCL CPU runtime**; k_trap driven into its error path
 (`evidence/ggml_cuda_survey_m2_20261210.json`). Next first-blockers: `.ftz` float ops (~2,700), `bar.warp.sync`
 (722), vector `mov {a,b}` packing incl. named inline-asm regs (~1,200), `prmt` (185), `mul.wide.u16`, `dp4a`,
 `popc`, then tensor-core `ldmatrix`/`mma`.
+
+## 21. 2026-12-10 — device printf: NVIDIA's text, byte for byte (design B), and no fp64 on the device
+
+`vprintf` (docs/PRINTF_DESIGN_20261210.md) now writes a record into the hidden `__bca_abort` buffer — header
+`{flags, cursor, capacity, dropped}`, records `{fmt_id = FNV-1a(format), bytes, linear block, linear thread,
+args[nvcc-packed], str[NS][256]}` (one 32-bit atomic reservation; full buffer -> `dropped` counted; `%s` copied by a
+bounded device loop, NULL marked) — and the host formats it (`tools/bca_printf.py`) as NVIDIA does, ordered by
+(block, thread, record). The format string is traced statically from `mov $str -> cvta.global -> st.param param0`.
+No fp64 anywhere: `cvt.f64.f32` is an exact integer conversion (rebias, shift, subnormal normalisation via ctlz,
+inf/nan), `%fd` registers and `.f64` memory move as i64 bits; other f64 conversions are refused. LLVM's SLP/loop
+vectorisers are now off for every SPIR-V build (they produced an 11-lane vector SPIR-V cannot express); all suite,
+shim and iris-xe artifacts stay byte-identical, m1's k_2d/k_local changed and re-verified bitwise vs the RTX 8000.
+**Result** (`tools/pf_ab.py`, corpus `cuda/pf_kernels.cu`, Intel OpenCL CPU runtime vs the RTX 8000's own printf
+output): single-thread corpus **byte-identical** except one documented line — NVIDIA's `hh` bug (it mis-sizes `hh`
+records and prints its own format bytes, `CUs`; we print the passed values, `CUD`); the 3x4-thread kernel identical
+as a line set. Ints/longs/flags/widths, `%f %e %g %G` incl. inf/-inf/nan/-0/float subnormals, `%a %A %.2a`, `%s`
+literal/run-time/empty/width/precision, `%*d`, literal `%.*f`. No `Float64` in the SPIR-V. Harness red control: a
+one-digit change in the output is caught. llama.cpp survey unchanged at 1,924 (all its printf formats trace).
+Remaining: the C formatter inside libcuda_arc/nvcuda.dll for unmodified programs (this host formatter is Python),
+and the Iris Xe GPU run.

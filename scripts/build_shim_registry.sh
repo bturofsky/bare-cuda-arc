@@ -25,7 +25,7 @@ PY
   lls=()
   for kv in $sigs; do k=${kv%%=*}; ./translator/ptx2llvm.bin "$ptx" "$k" > "$T/$k.ll"; lls+=("$T/$k.ll"); done
   "$LLVM_BIN/llvm-link" -S "${lls[@]}" -o "$T/$base.ll"
-  "$LLVM_BIN/opt" -O2 -o "$T/$base.opt.ll" "$T/$base.ll" 2>/dev/null
+  "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/$base.opt.ll" "$T/$base.ll" 2>/dev/null
   llvm-spirv --spirv-max-version=$SPIRV_MAX --spirv-ext=+SPV_INTEL_subgroups "$T/$base.opt.ll" -o "$OUT/$base.spv"
   spirv-val --target-env spv$SPIRV_MAX "$OUT/$base.spv"
   sha=$(shasum -a 256 "$ptx" 2>/dev/null | cut -d' ' -f1 || sha256sum "$ptx" | cut -d' ' -f1)

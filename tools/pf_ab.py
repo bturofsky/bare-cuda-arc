@@ -57,8 +57,13 @@ def run_opencl(device):
     for name, args, g, b in SECTIONS:
         out += f"=== {name}\n".encode()
         I.run(name, args, (g, 1), (b, 1))
-        out += bca_printf.decode(I.last_abort_buffer, table, mem=bca_printf.NoMem())
+        out += bca_printf.decode(I.last_abort_buffer, table)
     return out, I.name
+
+
+# Documented deliberate differences (docs/PRINTF_DESIGN: NVIDIA mis-sizes `hh` records and prints bytes of its own
+# format string): NVIDIA's line -> the line Bare CUDA Arc prints (the values actually passed). Nothing else may differ.
+KNOWN_NVIDIA_HH_BUG = {b"short/char: -42 -1 10240 CUs": b"short/char: -42 -1 10240 CUD"}
 
 
 def compare(a, b):
@@ -70,7 +75,10 @@ def compare(a, b):
         if name == "k_printf_mt":
             same = sorted(la.splitlines()) == sorted(lb.splitlines())
         else:
-            same = la == lb
+            fixed = b"\n".join(KNOWN_NVIDIA_HH_BUG.get(x, x) for x in la.split(b"\n"))
+            same = fixed == lb
+            if same and fixed != la:
+                print(f"    documented NVIDIA hh-bug line(s) compared against the passed values: {sum(1 for x in la.split(b'\n') if x in KNOWN_NVIDIA_HH_BUG)}")
         ok &= same
         print(f"  {'IDENTICAL' if same else 'DIFFER   '} {name}: {len(la)} / {len(lb)} bytes")
         if not same:
