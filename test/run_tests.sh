@@ -49,14 +49,14 @@ cat > build/bad.ptx <<'EOF'
 {
 .reg .b32 %r<2>;
 ld.param.u64 %rd1, [bad_kernel_param_0];
-cvt.rn.f16.f32 %r1, %r1;
+cvt.rn.bf16.f32 %rs1, %f1;
 ret;
 }
 EOF
 ./translator/ptx2llvm.bin build/bad.ptx bad_kernel > /dev/null 2> build/bad.err
 RC_BAD=$?
 [ "$RC_BAD" -eq 2 ] && ok "unsupported opcode -> exit 2 (hard-fail)" || bad "unsupported opcode exit=$RC_BAD (want 2)"
-grep -q "cvt.rn.f16.f32" build/bad.err && ok "failing opcode NAMED on stderr" || bad "opcode not named"
+grep -q "cvt.rn.bf16.f32" build/bad.err && ok "failing opcode NAMED on stderr" || bad "opcode not named"
 # the deliberate refusals of the expanded translator also hard-fail, named
 mkbad() { sed "s#__STMT__#$1#" > build/bad2.ptx <<'PTX'
 .version 8.4
@@ -75,7 +75,7 @@ PTX
 ./translator/ptx2llvm.bin build/bad2.ptx bad2 > /dev/null 2> build/bad2.err; echo $?; }
 [ "$(mkbad 'shfl.sync.bfly.b32 %f1, %f2, 1, 31, 0x0000ffff;')" = 2 ] && grep -q "membermask" build/bad2.err && ok "partial-warp shuffle (membermask != full) -> exit 2, named" || bad "partial-warp shuffle not refused"
 [ "$(mkbad 'bar.sync 1;')" = 2 ] && grep -q "named barrier" build/bad2.err && ok "named barrier -> exit 2, named" || bad "named barrier not refused"
-[ "$(mkbad 'mov.u32 %r1, %tid.y;')" = 2 ] && ok "multi-dimensional %tid.y -> exit 2 (1-D only)" || bad "%tid.y not refused"
+[ "$(mkbad 'mov.u32 %r1, %clock;')" = 2 ] && ok "unsupported special register %clock -> exit 2" || bad "%clock not refused"
 
 ./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _no_such_kernel_ > /dev/null 2>&1
 [ $? -eq 1 ] && ok "kernel-not-found -> exit 1" || bad "kernel-not-found exit wrong"
@@ -213,6 +213,18 @@ assert s["R4_prefix_artifact"]["mismatches"] > 0 and s["R4_prefix_artifact"]["sh
 r = json.load(open("evidence/suites_intel_cpu_runtime_spv14_20261210.json"))
 assert len(r["suites"]) == 13 and all(x["ok"] for x in r["suites"].values()) and r["passed"] == 13
 PY
+hr "milestone 1 (llama.cpp prerequisites): by-value structs, local arrays, 2-D grids, conversions"
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh >/dev/null 2>&1 && ok "nvcc m1 fixtures (k_struct/k_local/k_2d/k_cvt) translate, optimise, convert and spirv-val clean" || bad "m1 fixture build"
+python3 - <<'PY' && ok "hw/m1 MANIFEST sha256 matches; recorded A/B: 7/7 outputs bitwise equal, Quadro RTX 8000 vs Intel OpenCL" || bad "m1 artifacts/evidence"
+import hashlib, json
+m = json.load(open("hw/m1/MANIFEST.json"))
+assert len(m["files"]) == 4 and all(hashlib.sha256(open("hw/m1/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+assert m["ptx_sha256"] == hashlib.sha256(open("fixtures/m1/m1_kernels.ptx", "rb").read()).hexdigest()
+a = json.load(open("evidence/m1_ab_rtx8000_20261210.json")); b = json.load(open("evidence/m1_ab_intel_cpu_runtime_20261210.json"))
+assert "RTX 8000" in a["device"] and a["ptx_sha256"] == b["ptx_sha256"] == m["ptx_sha256"]
+assert sum(len(v) for v in a["cases"].values()) == 7 and a["cases"] == b["cases"]
+PY
+grep -q "__local_depot" fixtures/m1/m1_kernels.ptx && grep -q "\.param \.align 4 \.b8 k_struct_param_2\[32\]" fixtures/m1/m1_kernels.ptx && spirv-dis hw/m1/k_struct.spv | grep -q "FuncParamAttr ByVal" && ok "fixtures really exercise local memory + a 32-byte by-value struct (ByVal in SPIR-V)" || bad "m1 fixture coverage"
 python3 - <<'PY' && ok "Iris Xe GPU record: A/B 12/12 bitwise vs RTX 8000 at 971715e and de726db, 13/13 suites, suite 1 PASS with R3 control + R4 red (evidence/)" || bad "Iris Xe GPU evidence"
 import json
 ref = json.load(open("evidence/ab_rtx8000_20261210.json"))["cases"]

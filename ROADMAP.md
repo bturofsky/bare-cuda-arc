@@ -65,3 +65,6 @@ Unmodified CUDA C++ / OpenCL C source compilation: `clang -x cl --target=spir64`
 (the LLVM SPIR-V path needs only the OpenCL headers, not a full vendor SDK)
 -> SPIR-V -> our existing validator + harness. Host-gated (A1 hardware
 first); staged here honestly rather than faked.
+Progress 2026-12-10 (milestone 1, VERIFIED.md section 18): 9 -> 47 kernels translate; struct params + local memory +
+2-D + conversions verified bitwise vs the RTX 8000 on Intel's runtime. Next: printf/trap as a host-visible abort
+(not silent), dynamic `extern .shared`, ftz math, warp-level ops (`bar.warp.sync`, `prmt`, `dp4a`), then re-survey.

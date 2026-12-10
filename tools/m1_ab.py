@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Bare CUDA Arc — milestone-1 bitwise A/B: by-value struct params, local arrays, 2-D grids, conversions.
+
+  python tools/m1_ab.py run --backend cuda --out nv.json                  # NVIDIA (the nvcc PTX, libcuda)
+  python tools/m1_ab.py run --backend opencl --device cpu|gpu --out intel.json   # Intel (translated SPIR-V)
+  python tools/m1_ab.py compare nv.json intel.json                       # exit 0 only if every output is bitwise equal
+
+Same PTX (fixtures/m1/m1_kernels.ptx, nvcc 13.0 -O3 sm_75 from cuda/m1_kernels.cu) on both sides; SPIR-V in hw/m1/
+(scripts/build_m1.sh). Each run records sha256 + bytes of every output buffer and keeps the raw outputs (.bin) for
+element-level diagnosis."""
+import argparse, ctypes as C, hashlib, json, os, random, struct, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
+PTX = os.path.join(ROOT, "fixtures/m1/m1_kernels.ptx")
+N = 100_003
+
+
+def f32s(n, seed, lo, hi):
+    r = random.Random(seed)
+    return struct.pack(f"<{n}f", *[r.uniform(lo, hi) for _ in range(n)])
+
+
+def cases():
+    r = random.Random(7)
+    sel = struct.pack(f"<{N}i", *[r.randrange(256) for _ in range(N)])
+    S = struct.pack("<IIIf4i", 1103515245, 12345, 997, 1.25, 3, -7, 11, -13)   # sizeof(S) = 32 = PTX .b8 [32]
+    g1 = ((N + 255) // 256, 1)
+    W, H = 1000, 300
+    return [
+        ("k_struct", [("out", 4 * N), ("in", f32s(N, 1, -100, 100)), ("bytes", S), ("i32", N)], g1, (256, 1)),
+        ("k_local", [("out", 4 * N), ("in", f32s(N, 2, -100, 100)), ("in", sel), ("i32", N)], g1, (256, 1)),
+        ("k_2d", [("out", 4 * W * H), ("i32", W), ("i32", H)], ((W + 15) // 16, (H + 7) // 8), (16, 8)),
+        ("k_cvt", [("out", 4 * N), ("out", 4 * N), ("out", 8 * N), ("out", 2 * N), ("in", f32s(N, 3, -70000, 70000)),
+                   ("i32", N)], g1, (256, 1)),
+    ]
+
+
+class Cuda:
+    def __init__(self):
+        L = self.L = C.CDLL("libcuda.so.1")
+        u64, vp = C.c_uint64, C.c_void_p
+        sig = {"cuInit": [C.c_uint], "cuDeviceGet": [C.POINTER(C.c_int), C.c_int], "cuDeviceGetName": [C.c_char_p, C.c_int, C.c_int],
+               "cuDevicePrimaryCtxRetain": [C.POINTER(vp), C.c_int], "cuCtxSetCurrent": [vp],
+               "cuModuleLoadData": [C.POINTER(vp), vp], "cuModuleGetFunction": [C.POINTER(vp), vp, C.c_char_p],
+               "cuMemAlloc_v2": [C.POINTER(u64), C.c_size_t], "cuMemFree_v2": [u64],
+               "cuMemcpyHtoD_v2": [u64, vp, C.c_size_t], "cuMemcpyDtoH_v2": [vp, u64, C.c_size_t],
+               "cuLaunchKernel": [vp] + [C.c_uint] * 7 + [vp, C.POINTER(vp), C.POINTER(vp)], "cuCtxSynchronize": []}
+        for n, a in sig.items():
+            f = getattr(L, n); f.restype, f.argtypes = C.c_int, a
+        self.ck(L.cuInit(0), "cuInit")
+        dev = C.c_int(); self.ck(L.cuDeviceGet(C.byref(dev), 0), "dev")
+        nm = C.create_string_buffer(256); L.cuDeviceGetName(nm, 256, dev); self.name = nm.value.decode()
+        ctx = C.c_void_p(); self.ck(L.cuDevicePrimaryCtxRetain(C.byref(ctx), dev), "ctx"); self.ck(L.cuCtxSetCurrent(ctx), "set")
+        self.mod = C.c_void_p()
+        self.ck(L.cuModuleLoadData(C.byref(self.mod), C.c_char_p(open(PTX, "rb").read() + b"\0")), "cuModuleLoadData")
+
+    def ck(self, rc, what):
+        if rc:
+            raise RuntimeError(f"{what}: CUDA error {rc}")
+
+    def run(self, kernel, args, grid, block):
+        L = self.L
+        f = C.c_void_p(); self.ck(L.cuModuleGetFunction(C.byref(f), self.mod, kernel.encode()), kernel)
+        hold, ptrs, outs = [], [], []
+        for a in args:
+            if a[0] in ("in", "out"):
+                nb = a[1] if a[0] == "out" else len(a[1])
+                d = C.c_uint64(); self.ck(L.cuMemAlloc_v2(C.byref(d), nb), "alloc")
+                self.ck(L.cuMemcpyHtoD_v2(d.value, C.c_char_p(bytes(nb) if a[0] == "out" else a[1]), nb), "HtoD")
+                hold.append(d); ptrs.append(C.cast(C.pointer(d), C.c_void_p))
+                if a[0] == "out":
+                    outs.append((d, nb))
+            elif a[0] == "bytes":
+                b = C.create_string_buffer(a[1], len(a[1])); hold.append(b); ptrs.append(C.cast(b, C.c_void_p))
+            else:
+                v = C.c_int32(a[1]); hold.append(v); ptrs.append(C.cast(C.pointer(v), C.c_void_p))
+        params = (C.c_void_p * len(ptrs))(*ptrs)
+        self.ck(L.cuLaunchKernel(f, grid[0], grid[1], 1, block[0], block[1], 1, 0, None, params, None), "launch " + kernel)
+        self.ck(L.cuCtxSynchronize(), "sync")
+        res = []
+        for d, nb in outs:
+            buf = C.create_string_buffer(nb); self.ck(L.cuMemcpyDtoH_v2(buf, d.value, nb), "DtoH"); res.append(buf.raw)
+        for h in hold:
+            if isinstance(h, C.c_uint64):
+                L.cuMemFree_v2(h.value)
+        return res
+
+
+class Intel:
+    def __init__(self, device):
+        sys.path.insert(0, HERE)
+        import cl_host as H
+        self.H = H; self.cl = H.CL()
+        self.d = self.cl.gpu(H.CL_DEVICE_TYPE_CPU if device == "cpu" else H.CL_DEVICE_TYPE_GPU)
+        self.R = H.Runner(self.cl, self.d); self.name = self.cl.info_str(self.d, 0x102B).strip()
+
+    def run(self, kernel, args, grid, block):
+        H, cl, R = self.H, self.cl, self.R
+        spv = open(os.path.join(ROOT, "hw/m1", kernel + ".spv"), "rb").read()
+        prog, rc, log = R.build(spv)
+        if prog is None:
+            raise RuntimeError(f"build {kernel}: {rc} {log[:400]}")
+        err = C.c_int32()
+        k = cl.clCreateKernel(prog, kernel.encode(), C.byref(err)); cl.check(err.value, "clCreateKernel " + kernel)
+        mems, outs, i = [], [], 0
+        for a in args:
+            if a[0] in ("in", "out"):
+                nb = a[1] if a[0] == "out" else len(a[1])
+                init = C.create_string_buffer(bytes(nb) if a[0] == "out" else a[1], nb)
+                m = cl.clCreateBuffer(R.ctx, 0x1 | H.CL_MEM_COPY_HOST_PTR, nb, init, C.byref(err))
+                cl.check(err.value, "buffer"); mems.append(m)
+                h = C.c_void_p(m); cl.check(cl.clSetKernelArg(k, i, C.sizeof(C.c_void_p), C.byref(h)), f"arg {i}")
+                if a[0] == "out":
+                    outs.append((m, nb))
+            elif a[0] == "bytes":
+                b = C.create_string_buffer(a[1], len(a[1])); cl.check(cl.clSetKernelArg(k, i, len(a[1]), b), f"byval arg {i}")
+            else:
+                v = C.c_int32(a[1]); cl.check(cl.clSetKernelArg(k, i, 4, C.byref(v)), f"arg {i}")
+            i += 1
+        nt = C.c_uint32(block[0]); cl.check(cl.clSetKernelArg(k, i, 4, C.byref(nt)), "_ntid_x")
+        sz = C.c_size_t
+        gsz, lsz = (sz * 2)(grid[0] * block[0], grid[1] * block[1]), (sz * 2)(block[0], block[1])
+        cl.check(cl.clEnqueueNDRangeKernel(R.q, k, 2, None, gsz, lsz, 0, None, None), "enqueue " + kernel)
+        cl.check(cl.clFinish(R.q), "finish")
+        res = []
+        for m, nb in outs:
+            buf = C.create_string_buffer(nb); cl.check(cl.clEnqueueReadBuffer(R.q, m, 1, 0, nb, buf, 0, None, None), "read")
+            res.append(buf.raw)
+        for m in mems:
+            cl.clReleaseMemObject(m)
+        cl.clReleaseKernel(k); cl.clReleaseProgram(prog)
+        return res
+
+
+def run(backend, device, out):
+    B = Cuda() if backend == "cuda" else Intel(device)
+    rec = {"backend": backend, "device": B.name, "ptx_sha256": hashlib.sha256(open(PTX, "rb").read()).hexdigest(), "cases": {}}
+    raw = {}
+    for name, args, grid, block in cases():
+        bufs = B.run(name, args, grid, block)
+        rec["cases"][name] = [{"bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()} for b in bufs]
+        raw[name] = bufs
+        print(f"  {name:9s} grid={grid} block={block} outputs=" + " ".join(h['sha256'][:16] for h in rec['cases'][name]))
+    json.dump(rec, open(out, "w"), indent=1)
+    with open(out + ".bin", "wb") as f:
+        for name in raw:
+            for b in raw[name]:
+                f.write(struct.pack("<Q", len(b)) + b)
+    return 0
+
+
+def compare(a, b):
+    A, B = json.load(open(a)), json.load(open(b))
+    ok = True
+    print(f"A = {A['backend']} {A['device'].strip()}\nB = {B['backend']} {B['device'].strip()}")
+    for name in A["cases"]:
+        for k, (x, y) in enumerate(zip(A["cases"][name], B["cases"].get(name, []))):
+            same = x == y
+            ok &= same
+            print(f"  {'BITWISE' if same else 'DIFFER '} {name}[{k}] {x['bytes']:>8} B  {x['sha256'][:16]} / {y['sha256'][:16]}")
+        if len(B["cases"].get(name, [])) != len(A["cases"][name]):
+            ok = False; print(f"  MISSING {name}")
+    print("ALL BITWISE IDENTICAL" if ok else "NOT IDENTICAL")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run"); r.add_argument("--backend", choices=["cuda", "opencl"], required=True)
+    r.add_argument("--device", choices=["cpu", "gpu"], default="gpu"); r.add_argument("--out", required=True)
+    c = sub.add_parser("compare"); c.add_argument("a"); c.add_argument("b")
+    a = ap.parse_args()
+    sys.exit(run(a.backend, a.device, a.out) if a.cmd == "run" else compare(a.a, a.b))

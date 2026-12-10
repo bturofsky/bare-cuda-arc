@@ -356,3 +356,24 @@ truncated 1.4 module and refuses only at kernel creation, so the section-16 R3 w
 **Relayed, no committed file (attributed to the Windows seat, msgs 642d884e / d69631f3):** `run_shim_suite.cmd gpu`
 -> `SHIM SUITE: PASS`, the same five output hashes as the RTX 8000 (the unmodified CUDA program through
 `nvcuda.dll`); `scripts/verify_arc.sh` Level Zero suite 1 GREEN with red-1..red-4 detected (red-4: 488 mismatches).
+
+## 18. 2026-12-10 — milestone 1 toward llama.cpp's CUDA backend: struct params, local memory, 2-D, conversions
+
+Translator (`translator/ptx2llvm.c`) gains: by-value struct parameters (`.param .align A .b8 NAME[N]` -> SPIR-V
+`ByVal` argument, read by `ld.param` at any `[NAME+off]` and width); one general load/store path (global / shared /
+local / generic / param spaces, 8-64-bit and f16/bf16 bits, `.v2/.v4`, cache hints); `.local` per-thread arrays
+(private allocation) with `cvta.local`/`cvta.to.local`; `%tid/%ctaid/%nctaid .y/.z` and `%ntid.y/.z`; `cvt`
+(int<->int by source signedness, int<->float, float<->double, f16<->f32; .ftz/.sat and bf16 still refused);
+16-bit/double register classes; inline-asm scopes `{ ... }` with name-declared scoped registers; predicate logic,
+`not`, integer `min/max`, `mul.hi`, 64-bit `mul.lo/div/rem`. Larger limits (tokens 512, registers 2048, labels 1024)
+because ggml's mangled names overflowed the old 96-char tokens.
+**Every previously committed SPIR-V artifact rebuilds byte-identical** (harness rebuilds suites/shim/iris bundles),
+so all earlier RTX 8000 / Iris Xe records stand unchanged.
+**Bitwise A/B** (`tools/m1_ab.py`, nvcc 13.0 -O3 sm_75 PTX `fixtures/m1/m1_kernels.ptx` from `cuda/m1_kernels.cu`):
+k_struct (32-byte struct by value, also copied to local memory by nvcc), k_local (dynamically indexed `float[16]`),
+k_2d (63x38 grid of 16x8 blocks), k_cvt (s64/u64 widening, `rni` float->int, int->float, f32->f16->f32) —
+**7/7 output buffers bitwise identical, Quadro RTX 8000 vs Intel OpenCL** (bb23 CPU runtime; Iris Xe pending).
+Red control: changing one struct field (scale 1.25 -> 1.5) on the Intel side changes the output hash.
+llama.cpp b76b1337 `libggml-cuda.so` survey: **47 of 7,112 kernels now translate (was 9), 2 modules complete**
+(`evidence/ggml_cuda_survey_m1_20261210.json`). Next first-blockers: printf format strings (1,790), predicate/scope
+forms now fixed, dynamic `extern .shared` (1,724), ftz math, `bar.warp.sync`, `prmt`, `dp4a`.

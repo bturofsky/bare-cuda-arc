@@ -38,10 +38,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_PARAMS 16
-#define MAX_LABELS 64
-#define MAX_REGS 128
-#define LINE_MAX 512
+#define MAX_PARAMS 64
+#define MAX_LABELS 1024
+#define MAX_REGS 2048
+#define LINE_MAX 4096
+#define TOKLEN 512   /* ggml mangled param names exceed 96 chars */
+#define NAMELEN 512
 
 /* ---- growable output buffer ---------------------------------------------- */
 typedef struct { char *buf; size_t len, cap; } sbuf;
@@ -69,9 +71,11 @@ static void sb_put(sbuf *b, const char *fmt, ...) {
 typedef struct {
   sbuf out;
   int tmp; /* SSA temp counter */
-  char fail[1024];
+  char fail[16384];  /* > LINE_MAX*2: any %s of a token or line fits (GCC13 -Werror format-truncation) */
 
-  struct { char name[128]; int is_ptr; char ptype; } params[MAX_PARAMS];
+  /* is_ptr: .u64/.s64/.b64 (an i64 the kernel may use as an address); byval: .param .align A .b8 NAME[N]
+     (a struct passed by value: ptr byval, read with ld.param [NAME+off]); else a scalar of LLVM type lty */
+  struct { char name[NAMELEN]; int is_ptr; char ptype; int byval, size, align; const char *lty; } params[MAX_PARAMS];
   int nparams;
 
   struct { char name[16]; const char *ty; } regs[MAX_REGS];
@@ -84,6 +88,14 @@ typedef struct {
   struct { char name[128]; int offset, size; } shared[16];
   int nshared, shared_bytes;
 
+  /* .local per-thread arrays (__local_depotN): one private alloca each; their addresses are carried as i64 */
+  struct { char name[128]; int size, align; } locals[16];
+  int nlocals;
+
+  /* scoped registers declared by name (inline-asm blocks: { .reg .b16 %temp; ... }): typed by their declaration */
+  struct { char name[32]; const char *ty; } named[64];
+  int nnamed;
+
   int uses_subgroups, uses_barrier, uses_fma;
 
   /* destination census: how often each register is written, and its immediate if written once by mov <imm> */
@@ -95,10 +107,43 @@ typedef struct {
    longest-prefix wins: %rd -> i64, %r -> i32, %f -> float, %p -> i1 */
 static const char *reg_slot_type(const char *reg) {
   if (reg[0] != '%') return NULL;
-  if (reg[1] == 'r') return reg[2] == 'd' ? "i64" : "i32";
-  if (reg[1] == 'f') return "float";
-  if (reg[1] == 'p') return "i1";
+  if (!strcmp(reg, "%SP") || !strcmp(reg, "%SPL")) return "i64";           /* nvcc's local-stack registers */
+  if (reg[1] == 'r') {
+    if (reg[2] == 'd' && isdigit((unsigned char)reg[3])) return "i64";
+    if (reg[2] == 's' && isdigit((unsigned char)reg[3])) return "i16";
+    if (isdigit((unsigned char)reg[2])) return "i32";
+    return NULL;
+  }
+  if (reg[1] == 'f') {
+    if (reg[2] == 'd' && isdigit((unsigned char)reg[3])) return "double";
+    if (isdigit((unsigned char)reg[2])) return "float";
+    return NULL;
+  }
+  if (reg[1] == 'p' && isdigit((unsigned char)reg[2])) return "i1";
   return NULL;
+}
+
+/* .reg declaration type -> slot type */
+static const char *reg_decl_type(const char *s) {
+  if (!strcmp(s, ".pred")) return "i1";
+  if (!strcmp(s, ".b16") || !strcmp(s, ".u16") || !strcmp(s, ".s16") || !strcmp(s, ".f16") || !strcmp(s, ".bf16")) return "i16";
+  if (!strcmp(s, ".b32") || !strcmp(s, ".u32") || !strcmp(s, ".s32") || !strcmp(s, ".f16x2") || !strcmp(s, ".bf16x2")) return "i32";
+  if (!strcmp(s, ".f32")) return "float";
+  if (!strcmp(s, ".b64") || !strcmp(s, ".u64") || !strcmp(s, ".s64")) return "i64";
+  if (!strcmp(s, ".f64")) return "double";
+  return NULL;
+}
+
+/* bit width of an LLVM scalar type: ints positive, floats negative */
+static int tybits(const char *t) {
+  if (!strcmp(t, "i1")) return 1;
+  if (!strcmp(t, "i8")) return 8;
+  if (!strcmp(t, "i16")) return 16;
+  if (!strcmp(t, "i32")) return 32;
+  if (!strcmp(t, "i64")) return 64;
+  if (!strcmp(t, "float")) return -32;
+  if (!strcmp(t, "double")) return -64;
+  return 0;
 }
 
 static int slot_load(ctx *c, const char *reg, const char *ty) {
@@ -113,7 +158,9 @@ static void slot_store(ctx *c, const char *reg, const char *ty, int v) {
 /* ensure a slot exists for reg (lazy registration; inventory pre-pass also
    registers, this catches anything the pre-pass missed) */
 static const char *slot_type_of(ctx *c, const char *reg) {
-  const char *ty = reg_slot_type(reg);
+  const char *ty = NULL;
+  for (int i = 0; i < c->nnamed; i++) if (!strcmp(c->named[i].name, reg)) ty = c->named[i].ty;
+  if (!ty) ty = reg_slot_type(reg);
   if (!ty) return NULL;
   for (int i = 0; i < c->nregs; i++)
     if (strcmp(c->regs[i].name, reg) == 0) return ty;
@@ -132,7 +179,7 @@ static void debracket(char *s) {
 
 /* find kernel param by exact suffix name match */
 static int param_index(ctx *c, const char *bracketed) {
-  char nm[128];
+  char nm[NAMELEN];
   snprintf(nm, sizeof nm, "%s", bracketed);
   debracket(nm);
   for (int i = 0; i < c->nparams; i++)
@@ -182,7 +229,7 @@ static long long imm_value(const char *o) {
 
 static int get_val(ctx *c, const char *o, const char *want) {
   if (o[0] == '%') {
-    if (!strcmp(o, "%tid.x") || !strcmp(o, "%ctaid.x") || !strcmp(o, "%ntid.x") || !strcmp(o, "%nctaid.x") ||
+    if (!strncmp(o, "%tid.", 5) || !strncmp(o, "%ctaid.", 7) || !strncmp(o, "%ntid.", 6) || !strncmp(o, "%nctaid.", 8) ||
         !strcmp(o, "%laneid")) {
       snprintf(c->fail, sizeof(c->fail), "special register %s used as a direct operand", o); return -1;
     }
@@ -190,11 +237,13 @@ static int get_val(ctx *c, const char *o, const char *want) {
     if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported register class: %s", o); return -1; }
     int v = slot_load(c, o, ty);
     if (!strcmp(ty, want)) return v;
+    int a = tybits(ty), b = tybits(want);
     int r = c->tmp++;
-    if (!strcmp(ty, "i32") && !strcmp(want, "i64")) sb_put(&c->out, "  %%t%d = sext i32 %%t%d to i64\n", r, v);
-    else if (!strcmp(ty, "i64") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
-    else if (!strcmp(ty, "i32") && !strcmp(want, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
-    else if (!strcmp(ty, "float") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
+    if (a > 1 && b > 1)   /* int widths: i32->i64 sign-extends (address arithmetic, as before); others zero-extend */
+      sb_put(&c->out, b > a ? "  %%t%d = %s %s %%t%d to %s\n" : "  %%t%d = %.0strunc %s %%t%d to %s\n", r,
+             b > a ? (a == 32 && b == 64 ? "sext" : "zext") : "", ty, v, want);
+    else if (a != 0 && a == -b && a != 1)  /* same-width int <-> float: bits */
+      sb_put(&c->out, "  %%t%d = bitcast %s %%t%d to %s\n", r, ty, v, want);
     else { snprintf(c->fail, sizeof(c->fail), "operand %s is %s, needed %s", o, ty, want); return -1; }
     return r;
   }
@@ -212,6 +261,14 @@ static int get_val(ctx *c, const char *o, const char *want) {
     sb_put(&c->out, "  %%t%d = add %s 0, %lld\n", r, want, imm_value(o));
     return r;
   }
+  for (int i = 0; i < c->nlocals; i++)
+    if (!strcmp(c->locals[i].name, o)) {
+      int r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = ptrtoint ptr %%loc.%s to i64\n", r, o);
+      if (!strcmp(want, "i64")) return r;
+      if (!strcmp(want, "i32")) { int r2 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r2, r); return r2; }
+      snprintf(c->fail, sizeof(c->fail), "local symbol %s used as %s", o, want); return -1;
+    }
   int off = shared_offset(c, o);
   if (off >= 0) {
     int r = c->tmp++;
@@ -227,11 +284,12 @@ static int put_val(ctx *c, const char *dst, const char *have, int v) {
   const char *ty = slot_type_of(c, dst);
   if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported destination register: %s", dst); return -1; }
   if (!strcmp(ty, have)) { slot_store(c, dst, ty, v); return 0; }
+  int a = tybits(have), b = tybits(ty);
   int r = c->tmp++;
-  if (!strcmp(have, "i32") && !strcmp(ty, "i64")) sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", r, v);
-  else if (!strcmp(have, "i64") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
-  else if (!strcmp(have, "i32") && !strcmp(ty, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
-  else if (!strcmp(have, "float") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
+  if (a > 1 && b > 1)
+    sb_put(&c->out, b > a ? "  %%t%d = zext %s %%t%d to %s\n" : "  %%t%d = trunc %s %%t%d to %s\n", r, have, v, ty);
+  else if (a != 0 && a == -b && a != 1)
+    sb_put(&c->out, "  %%t%d = bitcast %s %%t%d to %s\n", r, have, v, ty);
   else { snprintf(c->fail, sizeof(c->fail), "cannot store %s into %s register %s", have, ty, dst); return -1; }
   slot_store(c, dst, ty, r);
   return 0;
@@ -244,12 +302,27 @@ static const char *op_type(const char *op) {
   if (!strcmp(d, ".s32") || !strcmp(d, ".u32") || !strcmp(d, ".b32")) return "i32";
   if (!strcmp(d, ".s64") || !strcmp(d, ".u64") || !strcmp(d, ".b64")) return "i64";
   if (!strcmp(d, ".f32")) return "float";
+  if (!strcmp(d, ".s16") || !strcmp(d, ".u16") || !strcmp(d, ".b16")) return "i16";
+  if (!strcmp(d, ".s8") || !strcmp(d, ".u8") || !strcmp(d, ".b8")) return "i8";
+  if (!strcmp(d, ".f64")) return "double";
+  if (!strcmp(d, ".pred")) return "i1";
+  return NULL;
+}
+
+/* memory element type of a ld/st type suffix (f16/bf16 move as their 16 bits) */
+static const char *mem_type(const char *s) {
+  if (!strcmp(s, "b8") || !strcmp(s, "u8") || !strcmp(s, "s8")) return "i8";
+  if (!strcmp(s, "b16") || !strcmp(s, "u16") || !strcmp(s, "s16") || !strcmp(s, "f16") || !strcmp(s, "bf16")) return "i16";
+  if (!strcmp(s, "b32") || !strcmp(s, "u32") || !strcmp(s, "s32") || !strcmp(s, "f16x2") || !strcmp(s, "bf16x2")) return "i32";
+  if (!strcmp(s, "f32")) return "float";
+  if (!strcmp(s, "b64") || !strcmp(s, "u64") || !strcmp(s, "s64")) return "i64";
+  if (!strcmp(s, "f64")) return "double";
   return NULL;
 }
 
 /* [%reg], [%reg+imm], [sym], [sym+imm] -> base operand + byte offset */
 static int split_addr(const char *bracketed, char *base, size_t cap, long long *off) {
-  char tmp[96];
+  char tmp[TOKLEN];
   snprintf(tmp, sizeof tmp, "%s", bracketed);
   debracket(tmp);
   *off = 0;
@@ -265,7 +338,7 @@ static int split_addr(const char *bracketed, char *base, size_t cap, long long *
 
 /* pointer to a global address operand: i64 flat address + offset -> ptr addrspace(1) */
 static int global_ptr(ctx *c, const char *bracketed) {
-  char base[96]; long long off;
+  char base[TOKLEN]; long long off;
   if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", bracketed); return -1; }
   int a = get_val(c, base, "i64");
   if (a < 0) return -1;
@@ -277,7 +350,7 @@ static int global_ptr(ctx *c, const char *bracketed) {
 
 /* pointer into the pooled __shared__ allocation: i32 byte offset -> ptr addrspace(3) */
 static int shared_ptr(ctx *c, const char *bracketed) {
-  char base[96]; long long off;
+  char base[TOKLEN]; long long off;
   if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", bracketed); return -1; }
   if (c->nshared == 0) { snprintf(c->fail, sizeof(c->fail), "ld/st.shared with no .shared declaration"); return -1; }
   int a = get_val(c, base, "i32");
@@ -289,6 +362,21 @@ static int shared_ptr(ctx *c, const char *bracketed) {
 }
 
 static int special_reg(ctx *c, const char *src) {
+  /* dimension suffix .x/.y/.z -> OpenCL dimension 0/1/2. %ntid.x stays the explicit trailing argument
+     (blockDim-as-data, load-bearing for R2); %ntid.y/.z read the launch's own local size. */
+  int dim = 0;
+  const char *dot = strrchr(src, '.');
+  if (dot && (!strcmp(dot, ".y") || !strcmp(dot, ".z"))) {
+    dim = dot[1] == 'y' ? 1 : 2;
+    char base[16]; snprintf(base, sizeof base, "%.*s", (int)(dot - src), src);
+    const char *f2 = !strcmp(base, "%tid") ? "_Z12get_local_idj" : !strcmp(base, "%ctaid") ? "_Z12get_group_idj"
+                   : !strcmp(base, "%nctaid") ? "_Z14get_num_groupsj" : !strcmp(base, "%ntid") ? "_Z14get_local_sizej" : NULL;
+    if (!f2) return -2;
+    int v = c->tmp++;
+    sb_put(&c->out, "  %%t%d.w = call spir_func i64 @%s(i32 %d)\n", v, f2, dim);
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d.w to i32\n", v, v);
+    return v;
+  }
   const char *fn = !strcmp(src, "%tid.x") ? "_Z12get_local_idj" : !strcmp(src, "%ctaid.x") ? "_Z12get_group_idj"
                  : !strcmp(src, "%nctaid.x") ? "_Z14get_num_groupsj" : NULL;
   if (fn) {
@@ -319,7 +407,7 @@ static int reg_is_full_mask(ctx *c, const char *reg) {
 /* ---- statement executor ---------------------------------------------------------
    ops[0] is the opcode; ops[1..] are its operands (comma/space split).
    returns 0 ok, 1 terminator emitted, 2 hard-fail (c->fail set). */
-static int exec_stmt(ctx *c, char tok[][96], int ntok) {
+static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
   const char *op = tok[0];
   const char *o1 = ntok > 1 ? tok[1] : "";
   const char *o2 = ntok > 2 ? tok[2] : "";
@@ -328,9 +416,38 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
 #define CK(x) do { if ((x) < 0) return 2; } while (0)
 
   /* ---- parameter loads ----------------------------------------------------- */
-  if (!strncmp(op, "ld.param.", 9)) {
-    int pi = param_index(c, o2);
+  if (!strncmp(op, "ld.param.", 9) && o2[0] == '[') {
+    char base[TOKLEN]; long long poff = 0;
+    if (split_addr(o2, base, sizeof base, &poff)) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", o2); return 2; }
+    int pi = -1;
+    for (int i = 0; i < c->nparams; i++) if (!strcmp(base, c->params[i].name)) pi = i;
     if (pi < 0) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", o2); return 2; }
+    const char *sfx = strrchr(op, '.') + 1;
+    const char *mt = mem_type(sfx);
+    if (!mt || strstr(op, ".v")) goto generic_mem;                   /* vectors: the generic memory path */
+    if (c->params[pi].byval) {
+      int g = c->tmp++, v = c->tmp++;
+      int al = tybits(mt) < 0 ? -tybits(mt) / 8 : tybits(mt) / 8; if (al < 1) al = 1;
+      sb_put(&c->out, "  %%t%d = getelementptr i8, ptr %%%s, i64 %lld\n", g, c->params[pi].name, poff);
+      sb_put(&c->out, "  %%t%d = load %s, ptr %%t%d, align %d\n", v, mt, g, al);
+      const char *dt = slot_type_of(c, o1);
+      if (dt && tybits(mt) > 1 && tybits(dt) > tybits(mt) && sfx[0] == 's') {   /* ld.param.s8/.s16 into a wider reg */
+        int w = c->tmp++; sb_put(&c->out, "  %%t%d = sext %s %%t%d to %s\n", w, mt, v, dt); v = w; mt = dt;
+      }
+      CK(put_val(c, o1, mt, v));
+      return 0;
+    }
+    if (poff) { snprintf(c->fail, sizeof(c->fail), "ld.param offset %lld into scalar param %s", poff, base); return 2; }
+    if (!c->params[pi].is_ptr && strcmp(c->params[pi].lty, "float") && strcmp(c->params[pi].lty, "i32")) {
+      int v = c->tmp++;
+      if (tybits(c->params[pi].lty) < 0) sb_put(&c->out, "  %%t%d = fadd %s %%%s, 0.0\n", v, c->params[pi].lty, c->params[pi].name);
+      else sb_put(&c->out, "  %%t%d = add %s %%%s, 0\n", v, c->params[pi].lty, c->params[pi].name);
+      CK(put_val(c, o1, c->params[pi].lty, v));
+      return 0;
+    }
+    char bare[TOKLEN]; snprintf(bare, sizeof bare, "[%.500s]", base);
+    o2 = bare;
+    pi = param_index(c, o2);
     const char *ty = op_type(op);
     if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     int v = c->tmp++;
@@ -390,6 +507,11 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
       { "div.u32", "udiv" }, { "div.s32", "sdiv" }, { "rem.u32", "urem" }, { "rem.s32", "srem" },
       { "add.f32", "fadd" }, { "sub.f32", "fsub" }, { "mul.f32", "fmul" },
       { "add.rn.f32", "fadd" }, { "sub.rn.f32", "fsub" }, { "mul.rn.f32", "fmul" },
+      { "mul.lo.s64", "mul" }, { "mul.lo.u64", "mul" }, { "xor.b64", "xor" }, { "shr.s64", "ashr" },
+      { "and.b16", "and" }, { "or.b16", "or" }, { "xor.b16", "xor" }, { "add.s16", "add" }, { "add.u16", "add" },
+      { "div.u64", "udiv" }, { "div.s64", "sdiv" }, { "rem.u64", "urem" }, { "rem.s64", "srem" },
+      { "and.pred", "and" }, { "or.pred", "or" }, { "xor.pred", "xor" }, { "and.b64", "and" },
+      { "shl.b16", "shl" }, { "shr.u16", "lshr" }, { "shr.s16", "ashr" }, { "shr.b16", "lshr" }, { "sub.s16", "sub" },
     };
     for (size_t i = 0; i < sizeof bin / sizeof bin[0]; i++) {
       if (strcmp(op, bin[i].ptx)) continue;
@@ -439,6 +561,88 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     return 0;
   }
 
+  /* ---- conversions: cvt[.rnd][.ftz?][.sat?].dtype.stype ------------------------------------------- */
+  if (!strncmp(op, "cvt.", 4)) {
+    char opc[TOKLEN]; snprintf(opc, sizeof opc, "%.500s", op);
+    char *parts[8]; int np = 0;
+    for (char *s = strtok(opc, "."); s && np < 8; s = strtok(NULL, ".")) parts[np++] = s;
+    if (np < 3) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    const char *ds = parts[np - 2], *ss = parts[np - 1], *rnd = NULL;
+    for (int k = 1; k < np - 2; k++) {
+      if (!strcmp(parts[k], "rn") || !strcmp(parts[k], "rz") || !strcmp(parts[k], "rm") || !strcmp(parts[k], "rp") ||
+          !strcmp(parts[k], "rni") || !strcmp(parts[k], "rzi") || !strcmp(parts[k], "rmi") || !strcmp(parts[k], "rpi")) rnd = parts[k];
+      else { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }   /* .ftz/.sat: not yet */
+    }
+    int dflt = ds[0] == 'f', sflt = ss[0] == 'f';
+    const char *dt = !strcmp(ds, "f16") ? "half" : mem_type(ds), *st = !strcmp(ss, "f16") ? "half" : mem_type(ss);
+    if (!dt || !st || !strcmp(ds, "bf16") || !strcmp(ss, "bf16")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    int v = get_val(c, o2, !strcmp(st, "half") ? "i16" : st); CK(v);
+    if (!strcmp(st, "half")) { int h = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i16 %%t%d to half\n", h, v); v = h; }
+    int r = c->tmp++;
+    if (!dflt && !sflt) {                                    /* int -> int: extension follows the SOURCE signedness */
+      int a = tybits(st), b = tybits(dt);
+      if (a == b) sb_put(&c->out, "  %%t%d = add %s %%t%d, 0\n", r, dt, v);
+      else if (b > a) sb_put(&c->out, "  %%t%d = %s %s %%t%d to %s\n", r, ss[0] == 's' ? "sext" : "zext", st, v, dt);
+      else sb_put(&c->out, "  %%t%d = trunc %s %%t%d to %s\n", r, st, v, dt);
+    } else if (dflt && !sflt) {                              /* int -> float (round-to-nearest only) */
+      if (rnd && strcmp(rnd, "rn")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+      sb_put(&c->out, "  %%t%d = %s %s %%t%d to %s\n", r, ss[0] == 's' ? "sitofp" : "uitofp", st, v, dt);
+    } else if (!dflt && sflt) {                              /* float -> int: rzi truncates; rni/rmi/rpi round first */
+      int x = v;
+      if (rnd && strcmp(rnd, "rzi")) {
+        const char *fn = !strcmp(rnd, "rni") ? "rint" : !strcmp(rnd, "rmi") ? "floor" : !strcmp(rnd, "rpi") ? "ceil" : NULL;
+        if (!fn) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+        x = c->tmp++;
+        const char *sfx2 = !strcmp(st, "float") ? "f32" : !strcmp(st, "double") ? "f64" : "f16";
+        sb_put(&c->out, "  %%t%d = call %s @llvm.%s.%s(%s %%t%d)\n", x, st, fn, sfx2, st, v);
+        c->uses_fma |= 2;   /* bit 1: emit rounding-intrinsic declarations */
+      }
+      sb_put(&c->out, "  %%t%d = %s %s %%t%d to %s\n", r, ds[0] == 's' ? "fptosi" : "fptoui", st, x, dt);
+    } else {                                                 /* float -> float */
+      int a = -tybits(!strcmp(st, "half") ? "i16" : st), b = -tybits(!strcmp(dt, "half") ? "i16" : dt);
+      if (!strcmp(st, "half")) a = 16;
+      if (!strcmp(dt, "half")) b = 16;
+      if (a == b) sb_put(&c->out, "  %%t%d = fadd %s %%t%d, 0.0\n", r, dt, v);
+      else if (b > a) sb_put(&c->out, "  %%t%d = fpext %s %%t%d to %s\n", r, st, v, dt);
+      else {
+        if (rnd && strcmp(rnd, "rn")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+        sb_put(&c->out, "  %%t%d = fptrunc %s %%t%d to %s\n", r, st, v, dt);
+      }
+    }
+    if (!strcmp(dt, "half")) { int h = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast half %%t%d to i16\n", h, r); r = h; dt = "i16"; }
+    CK(put_val(c, o1, dt, r));
+    return 0;
+  }
+  if (!strcmp(op, "not.pred") || !strcmp(op, "not.b16") || !strcmp(op, "not.b32") || !strcmp(op, "not.b64")) {
+    const char *ty = op_type(op);
+    int a = get_val(c, o2, ty); CK(a);
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = xor %s %%t%d, -1\n", r, ty, a);
+    CK(put_val(c, o1, ty, r));
+    return 0;
+  }
+  if ((!strncmp(op, "min.", 4) || !strncmp(op, "max.", 4)) && (op[4] == 's' || op[4] == 'u') && op_type(op)) {
+    const char *ty = op_type(op);
+    int a = get_val(c, o2, ty); CK(a);
+    int b = get_val(c, o3, ty); CK(b);
+    int k = c->tmp++, r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = icmp %s%s %s %%t%d, %%t%d\n", k, op[4] == 's' ? "s" : "u", op[1] == 'i' ? "lt" : "gt", ty, a, b);
+    sb_put(&c->out, "  %%t%d = select i1 %%t%d, %s %%t%d, %s %%t%d\n", r, k, ty, a, ty, b);
+    CK(put_val(c, o1, ty, r));
+    return 0;
+  }
+  if (!strcmp(op, "mul.hi.s32") || !strcmp(op, "mul.hi.u32")) {
+    const char *ext = op[7] == 's' ? "sext" : "zext";
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int t0 = c->tmp; c->tmp += 5;
+    sb_put(&c->out, "  %%t%d = %s i32 %%t%d to i64\n  %%t%d = %s i32 %%t%d to i64\n", t0, ext, a, t0 + 1, ext, b);
+    sb_put(&c->out, "  %%t%d = mul i64 %%t%d, %%t%d\n  %%t%d = %s i64 %%t%d, 32\n  %%t%d = trunc i64 %%t%d to i32\n",
+           t0 + 2, t0, t0 + 1, t0 + 3, op[7] == 's' ? "ashr" : "lshr", t0 + 2, t0 + 4, t0 + 3);
+    CK(put_val(c, o1, "i32", t0 + 4));
+    return 0;
+  }
+
   /* ---- predicates and selects ---------------------------------------------------- */
   if (!strncmp(op, "setp.", 5)) {
     const char *ty = op_type(op);
@@ -472,34 +676,74 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   }
 
   /* ---- memory -------------------------------------------------------------------- */
-  if (!strcmp(op, "ld.global.f32") || !strcmp(op, "ld.global.u32") || !strcmp(op, "ld.global.s32")) {
-    const char *ty = op_type(op);
-    int p = global_ptr(c, o2); CK(p);
-    int v = c->tmp++;
-    sb_put(&c->out, "  %%t%d = load %s, ptr addrspace(1) %%t%d, align 4\n", v, ty, p);
-    CK(put_val(c, o1, ty, v));
-    return 0;
-  }
-  if (!strcmp(op, "st.global.f32") || !strcmp(op, "st.global.u32") || !strcmp(op, "st.global.s32")) {
-    const char *ty = op_type(op);
-    int p = global_ptr(c, o1); CK(p);
-    int v = get_val(c, o2, ty); CK(v);
-    sb_put(&c->out, "  store %s %%t%d, ptr addrspace(1) %%t%d, align 4\n", ty, v, p);
-    return 0;
-  }
-  if (!strcmp(op, "ld.shared.f32") || !strcmp(op, "ld.shared.u32") || !strcmp(op, "ld.shared.s32")) {
-    const char *ty = op_type(op);
-    int p = shared_ptr(c, o2); CK(p);
-    int v = c->tmp++;
-    sb_put(&c->out, "  %%t%d = load %s, ptr addrspace(3) %%t%d, align 4\n", v, ty, p);
-    CK(put_val(c, o1, ty, v));
-    return 0;
-  }
-  if (!strcmp(op, "st.shared.f32") || !strcmp(op, "st.shared.u32") || !strcmp(op, "st.shared.s32")) {
-    const char *ty = op_type(op);
-    int p = shared_ptr(c, o1); CK(p);
-    int v = get_val(c, o2, ty); CK(v);
-    sb_put(&c->out, "  store %s %%t%d, ptr addrspace(3) %%t%d, align 4\n", ty, v, p);
+  if ((!strncmp(op, "ld.", 3) || !strncmp(op, "st.", 3)) && strncmp(op, "ld.param.", 9) != 0) goto generic_mem;
+  if (0) {
+  generic_mem:;
+    /* ld/st[.space][.cache-hints][.vN].type  {d0,..}|d, [addr]   |   st... [addr], {v0,..}|v
+       spaces: global -> addrspace(1); shared -> pooled workgroup alloca (addrspace 3); local -> private (0);
+       generic (none) -> addrspace(4); param -> a by-value struct argument. */
+    char opc[TOKLEN]; snprintf(opc, sizeof opc, "%.500s", op);
+    char *parts[12]; int np = 0;
+    for (char *s = strtok(opc, "."); s && np < 12; s = strtok(NULL, ".")) parts[np++] = s;
+    int is_ld = !strcmp(parts[0], "ld");
+    const char *space = "generic"; int vec = 1; const char *mt = NULL; int sgn = 0;
+    for (int k = 1; k < np; k++) {
+      const char *q = parts[k];
+      if (!strcmp(q, "global") || !strcmp(q, "shared") || !strcmp(q, "local") || !strcmp(q, "param")) space = q;
+      else if (!strcmp(q, "nc") || !strcmp(q, "ca") || !strcmp(q, "cg") || !strcmp(q, "cs") || !strcmp(q, "lu") ||
+               !strcmp(q, "cv") || !strcmp(q, "wb") || !strcmp(q, "wt")) continue;      /* cache hints: no semantic effect */
+      else if (!strcmp(q, "v2") || !strcmp(q, "v4")) vec = q[1] - '0';
+      else if (k == np - 1 && mem_type(q)) { mt = mem_type(q); sgn = q[0] == 's'; }
+      else { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    }
+    if (!mt) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    /* operands: the address is the token with '['; values are the others (braces stripped) */
+    char vals[4][TOKLEN]; int nv = 0; const char *addr = NULL;
+    for (int k = 1; k < ntok; k++) {
+      if (strchr(tok[k], '[')) { addr = tok[k]; continue; }
+      if (nv < 4) {
+        char *s = tok[k]; while (*s == '{') s++;
+        snprintf(vals[nv], TOKLEN, "%s", s);
+        char *e = strchr(vals[nv], '}'); if (e) *e = 0;
+        if (vals[nv][0]) nv++;
+      }
+    }
+    if (!addr || nv != vec) { snprintf(c->fail, sizeof(c->fail), "memory operands of %s", op); return 2; }
+    int es = tybits(mt) < 0 ? -tybits(mt) / 8 : tybits(mt) / 8;
+    int p; const char *pty;
+    if (!strcmp(space, "shared")) { p = shared_ptr(c, addr); CK(p); pty = "ptr addrspace(3)"; }
+    else if (!strcmp(space, "param")) {
+      char base[TOKLEN]; long long poff = 0; int pi = -1;
+      if (split_addr(addr, base, sizeof base, &poff)) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", addr); return 2; }
+      for (int k = 0; k < c->nparams; k++) if (!strcmp(base, c->params[k].name)) pi = k;
+      if (pi < 0 || !c->params[pi].byval || !is_ld) { snprintf(c->fail, sizeof(c->fail), "%s from %s", op, addr); return 2; }
+      p = c->tmp++; pty = "ptr";
+      sb_put(&c->out, "  %%t%d = getelementptr i8, ptr %%%s, i64 %lld\n", p, c->params[pi].name, poff);
+    } else {
+      char base[TOKLEN]; long long off;
+      if (split_addr(addr, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", addr); return 2; }
+      int a = get_val(c, base, "i64"); CK(a);
+      if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", b, a, off); a = b; }
+      pty = !strcmp(space, "global") ? "ptr addrspace(1)" : !strcmp(space, "local") ? "ptr" : "ptr addrspace(4)";
+      p = c->tmp++;
+      sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to %s\n", p, a, pty);
+    }
+    for (int k = 0; k < vec; k++) {
+      int pk = p;
+      if (k) { pk = c->tmp++; sb_put(&c->out, "  %%t%d = getelementptr i8, %s %%t%d, i64 %d\n", pk, pty, p, k * es); }
+      if (is_ld) {
+        int v = c->tmp++;
+        sb_put(&c->out, "  %%t%d = load %s, %s %%t%d, align %d\n", v, mt, pty, pk, es);
+        const char *dt = slot_type_of(c, vals[k]);
+        if (dt && tybits(mt) > 1 && tybits(dt) > tybits(mt) && sgn) {
+          int w = c->tmp++; sb_put(&c->out, "  %%t%d = sext %s %%t%d to %s\n", w, mt, v, dt); v = w;
+          CK(put_val(c, vals[k], dt, v));
+        } else CK(put_val(c, vals[k], mt, v));
+      } else {
+        int v = get_val(c, vals[k], mt); CK(v);
+        sb_put(&c->out, "  store %s %%t%d, %s %%t%d, align %d\n", mt, v, pty, pk, es);
+      }
+    }
     return 0;
   }
   if (!strcmp(op, "atom.global.add.u32") || !strcmp(op, "atom.global.add.s32") || !strcmp(op, "atom.global.add.f32")) {
@@ -538,7 +782,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
       snprintf(c->fail, sizeof(c->fail), "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
     }
     if (ntok < 5 || ntok > 6) { snprintf(c->fail, sizeof(c->fail), "shfl operand count %d", ntok - 1); return 2; }
-    char dst[96], pdst[96] = "";
+    char dst[TOKLEN], pdst[TOKLEN] = "";
     snprintf(dst, sizeof dst, "%s", o1);
     char *bar = strchr(dst, '|');
     if (bar) { *bar = 0; snprintf(pdst, sizeof pdst, "%s", bar + 1); }
@@ -579,6 +823,23 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   }
 
   /* ---- address space conversion (flat: identity) --------------------------------- */
+  if (!strcmp(op, "cvta.local.u64") || !strcmp(op, "cvta.to.local.u64")) {
+    /* private address (i64 of a ptr) <-> generic address (i64 of a ptr addrspace(4)) */
+    int to_generic = !strcmp(op, "cvta.local.u64");
+    int v = get_val(c, o2, "i64"); CK(v);
+    int a = c->tmp++, b = c->tmp++, r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to %s\n", a, v, to_generic ? "ptr" : "ptr addrspace(4)");
+    sb_put(&c->out, "  %%t%d = addrspacecast %s %%t%d to %s\n", b, to_generic ? "ptr" : "ptr addrspace(4)", a,
+           to_generic ? "ptr addrspace(4)" : "ptr");
+    sb_put(&c->out, "  %%t%d = ptrtoint %s %%t%d to i64\n", r, to_generic ? "ptr addrspace(4)" : "ptr", b);
+    CK(put_val(c, o1, "i64", r));
+    return 0;
+  }
+  if (!strcmp(op, "cvta.global.u64")) {     /* SVM: a global address is its own generic address */
+    int v = get_val(c, o2, "i64"); CK(v);
+    CK(put_val(c, o1, "i64", v));
+    return 0;
+  }
   if (!strcmp(op, "cvta.to.global.u64")) {
     int v = get_val(c, o2, "i64"); CK(v);
     CK(put_val(c, o1, "i64", v));
@@ -639,12 +900,22 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       char line[LINE_MAX];
       memcpy(line, p, len); line[len] = 0;
       char t2[LINE_MAX], t3[LINE_MAX];
-      if (sscanf(line, ".param %63s %127s", t2, t3) == 2) {
+      int al = 0, nb = 0;
+      char bn[LINE_MAX];
+      if (sscanf(line, ".param .align %d .b8 %511[^[][%d]", &al, bn, &nb) == 3 && al > 0 && nb > 0) {
+        c.params[c.nparams].byval = 1; c.params[c.nparams].size = nb; c.params[c.nparams].align = al;
+        c.params[c.nparams].ptype = 'S'; c.params[c.nparams].lty = "ptr";
+        snprintf(c.params[c.nparams].name, NAMELEN, "%.500s", bn);
+        c.nparams++;
+      } else if (sscanf(line, ".param %63s %511s", t2, t3) == 2) {
         size_t tl = strlen(t3);
         while (tl && (t3[tl - 1] == ',' || t3[tl - 1] == ';')) t3[--tl] = 0;
+        const char *sty = mem_type(t2 + 1);
+        if (!sty) { snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported parameter: %s", line); return 2; }
         c.params[c.nparams].ptype = t2[1];
-        c.params[c.nparams].is_ptr = (t2[1] == 'u' && t2[2] == '6');
-        snprintf(c.params[c.nparams].name, 128, "%s", t3);
+        c.params[c.nparams].is_ptr = !strcmp(sty, "i64");
+        c.params[c.nparams].lty = sty;
+        snprintf(c.params[c.nparams].name, NAMELEN, "%.500s", t3);
         c.nparams++;
       }
     }
@@ -669,6 +940,15 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           memcpy(line, q, len); line[len] = 0;
           char *t = line;
           while (*t == ' ' || *t == '\t') t++;
+          if (sc == 1 && !strncmp(t, ".local", 6)) {
+            int lal = 0, lsz = 0; char lnm[128];
+            if (sscanf(t, ".local .align %d .b8 %127[^[][%d]", &lal, lnm, &lsz) != 3 || lal <= 0 || lsz <= 0 || c.nlocals >= 16) {
+              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .local form: %s", t); return 2;
+            }
+            snprintf(c.locals[c.nlocals].name, 128, "%s", lnm);
+            c.locals[c.nlocals].size = lsz; c.locals[c.nlocals].align = lal;
+            c.nlocals++;
+          }
           if (!strncmp(t, ".shared", 7)) {
             int align = 4, size = 0;
             char name[128] = "";
@@ -713,12 +993,32 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       memcpy(line, q, len); line[len] = 0;
       char *s0 = line;
       while (*s0 == ' ' || *s0 == '\t') s0++;
+      if (*s0 == '{') { s0++; while (*s0 == ' ' || *s0 == '\t') s0++; }   /* inline-asm scope opener */
+      if (!strncmp(s0, ".reg", 4) && !strchr(s0, '<')) {                   /* .reg .TYPE %a, %b;  (scoped, by name) */
+        char rt[32] = ""; int consumed = 0;
+        if (sscanf(s0, ".reg %31s %n", rt, &consumed) == 1 && reg_decl_type(rt)) {
+          for (char *r = strtok(s0 + consumed, " \t,;}"); r; r = strtok(NULL, " \t,;}")) {
+            if (r[0] != '%') continue;
+            int k = -1;
+            for (int i = 0; i < c.nnamed; i++) if (!strcmp(c.named[i].name, r)) k = i;
+            if (k >= 0 && strcmp(c.named[k].ty, reg_decl_type(rt))) {
+              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: scoped register %s redeclared as %s", r, rt); return 2;
+            }
+            if (k < 0 && c.nnamed < 64) {
+              snprintf(c.named[c.nnamed].name, 32, "%.31s", r); c.named[c.nnamed].ty = reg_decl_type(rt); c.nnamed++;
+            }
+            slot_type_of(&c, r);
+          }
+        }
+        q = nl + 1; continue;
+      }
       if (*s0 == '.') { q = nl + 1; continue; } /* directives (.reg decls etc.) */
       char *t = strtok(s0, " \t,");
       while (t) {
+        while (*t == '{') t++;                                    /* vector operands {%a, %b} and inline-asm scopes */
         size_t tl = strlen(t);
-        if (tl && t[tl - 1] == ';') t[tl - 1] = 0;
-        if (t[0] == '%' && !strpbrk(t, "<>[]")) {
+        while (tl && (t[tl - 1] == ';' || t[tl - 1] == '}')) t[--tl] = 0;
+        if (t[0] == '%' && !strpbrk(t, "<>[]{}")) {
           char *bar = strchr(t, '|');            /* shfl d|p: two destinations */
           if (bar) { *bar = 0; slot_type_of(&c, t); if (bar[1] == '%') slot_type_of(&c, bar + 1); }
           else slot_type_of(&c, t);
@@ -742,7 +1042,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       while (*s0 == ' ' || *s0 == '\t') s0++;
       if (*s0 == '@') { while (*s0 && *s0 != ' ' && *s0 != '\t') s0++; while (*s0 == ' ' || *s0 == '\t') s0++; }
       if (*s0 && *s0 != '.' && *s0 != '$' && *s0 != '/' && *s0 != '}' && *s0 != '{') {
-        char opw[64] = "", d[96] = "", src[96] = "";
+        char opw[64] = "", d[TOKLEN] = "", src[TOKLEN] = "";
         if (sscanf(s0, "%63s %95[^,;], %95[^,;]", opw, d, src) >= 2 && d[0] == '%' &&
             strncmp(opw, "st.", 3) && strncmp(opw, "bar", 3) && strncmp(opw, "bra", 3)) {
           char *bar = strchr(d, '|'); if (bar) *bar = 0;
@@ -782,13 +1082,20 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
      used, the pooled __shared__ allocation) is assembled after the walk ---- */
   sb_put(&c.out, "define spir_kernel void @%s(", kernel_name);
   for (int i = 0; i < c.nparams; i++) {
-    const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : (c.params[i].ptype == 'f' ? "float" : "i32");
+    if (c.params[i].byval) {
+      sb_put(&c.out, "%sptr byval(<{ [%d x i8] }>) align %d %%%s", i ? ", " : "", c.params[i].size, c.params[i].align,
+             c.params[i].name);
+      continue;
+    }
+    const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : c.params[i].lty;
     sb_put(&c.out, "%s%s %%%s", i ? ", " : "", lt, c.params[i].name);
   }
   sb_put(&c.out, ", i32 %%_ntid_x)%s {\n", "@@KMD@@");
   sb_put(&c.out, "entry:\n");
   for (int i = 0; i < c.nregs; i++)
     sb_put(&c.out, "  %%slot.%s = alloca %s, align 8\n", c.regs[i].name + 1, c.regs[i].ty);
+  for (int i = 0; i < c.nlocals; i++)
+    sb_put(&c.out, "  %%loc.%s = alloca [%d x i8], align %d\n", c.locals[i].name, c.locals[i].size, c.locals[i].align);
 
   /* ---- statement walk ---- */
   int terminated = 0;
@@ -803,6 +1110,12 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       memcpy(line, q, len); line[len] = 0;
       char *s = line;
       while (*s == ' ' || *s == '\t') s++;
+      if (*s == '{') { s++; while (*s == ' ' || *s == '\t') s++; }        /* inline-asm scope: { stmt; } */
+      {
+        size_t sl0 = strlen(s);
+        while (sl0 && (s[sl0 - 1] == ' ' || s[sl0 - 1] == '\t' || s[sl0 - 1] == '\r')) s[--sl0] = 0;
+        if (sl0 > 1 && s[sl0 - 1] == '}' && s[sl0 - 2] == ';') s[--sl0] = 0;
+      }
       if (*s == 0 || *s == '/' || *s == '.' || *s == '}') { q = nl + 1; continue; }
 
       if (is_label_line(s)) {
@@ -818,7 +1131,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       /* predicated statement: @%p / @!%p <stmt>. Branch -> conditional br; anything else is
          guarded: br i1 p, %pexecN, %pskipN */
       int pred_reg = 0, pred_neg = 0, pexec = -1;
-      char pred[96] = "";
+      char pred[TOKLEN] = "";
       if (*s == '@') {
         char *sp = s + 1;
         if (*sp == '!') { pred_neg = 1; sp++; }
@@ -858,10 +1171,10 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       /* strip ';' and tokenize */
       size_t sl = strlen(s);
       if (sl && s[sl - 1] == ';') s[sl - 1] = 0;
-      char tok[8][96];
+      char tok[16][TOKLEN];
       int ntok = 0;
       char *t = strtok(s, " \t,");
-      while (t && ntok < 8) { snprintf(tok[ntok++], 96, "%s", t); t = strtok(NULL, " \t,"); }
+      while (t && ntok < 16) { snprintf(tok[ntok++], TOKLEN, "%s", t); t = strtok(NULL, " \t,"); }
       if (ntok == 0) { q = nl + 1; continue; }
 
       int trc = exec_stmt(&c, tok, ntok);
@@ -887,8 +1200,15 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   sb_put(&hdr, "declare spir_func i64 @_Z12get_local_idj(i32)\n");
   sb_put(&hdr, "declare spir_func i64 @_Z12get_group_idj(i32)\n");
   sb_put(&hdr, "declare spir_func i64 @_Z14get_num_groupsj(i32)\n");
+  sb_put(&hdr, "declare spir_func i64 @_Z14get_local_sizej(i32)\n");
   if (c.uses_barrier) sb_put(&hdr, "declare spir_func void @_Z7barrierj(i32) #0\n");
-  if (c.uses_fma) sb_put(&hdr, "declare float @llvm.fma.f32(float, float, float)\n");
+  if (c.uses_fma & 1) sb_put(&hdr, "declare float @llvm.fma.f32(float, float, float)\n");
+  if (c.uses_fma & 2) {
+    static const char *fns[] = { "rint", "floor", "ceil" };
+    for (int i = 0; i < 3; i++)
+      sb_put(&hdr, "declare float @llvm.%s.f32(float)\ndeclare double @llvm.%s.f64(double)\ndeclare half @llvm.%s.f16(half)\n",
+             fns[i], fns[i], fns[i]);
+  }
   if (c.uses_subgroups) {
     sb_put(&hdr, "declare spir_func i32 @_Z22get_sub_group_local_idv()\n");
     sb_put(&hdr, "declare spir_func float @_Z23intel_sub_group_shufflefj(float, i32) #0\n");
