@@ -540,3 +540,12 @@ Not yet: these m5 results are on Intel's CPU runtime; the Iris Xe GPU run is que
 kernels: 49 untraceable printf formats, 12 `wmma.load` m8n32k16, volatile/relaxed stores, `atom.shared.add.u32`,
 partial-warp `shfl`/`bar.warp.sync` masks, `rcp.rn.f32`, 2 fp64 converts (target has no fp64), 4 same-scope
 register redeclarations.
+
+## GATE STATUS 2026-12-10T13:1xZ — milestones 1-5 are NOT proven on the GPU
+
+The goal is CUDA running on the Iris Xe GPU. Milestones 1, 2, 2b, printf, 2c, 4 and 5 (sections 18-26) were verified
+bitwise against the RTX 8000 ONLY on Intel's OpenCL CPU runtime — that proves the translation, not the GPU. The last
+Iris Xe GPU proof is section 17 (13/13 suites + A/B 12/12 at 971715e / de726db). Until each set passes on the Iris Xe
+(`--backend opencl --device gpu`), these milestones are TRANSLATION-VERIFIED, GPU-UNPROVEN. Specific GPU risk the CPU
+runtime cannot expose: warp emulation (vote, shfl, mma/ldmatrix helpers) assumes a 32-wide sub-group; the Iris Xe
+driver may pick 8 or 16 unless the kernel requires 32.
