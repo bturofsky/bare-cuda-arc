@@ -24,6 +24,24 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m1h":
+        import math
+        hs = list(range(65536))
+        f2b = lambda f: struct.unpack("<I", struct.pack("<f", f))[0]
+        b2f = lambda u: struct.unpack("<f", struct.pack("<I", u & 0xffffffff))[0]
+        vals = []
+        for h in range(0x7c00):                                    # every boundary between consecutive finite halves
+            lo = struct.unpack("<e", struct.pack("<H", h))[0]; hi = struct.unpack("<e", struct.pack("<H", h + 1))[0] if h + 1 < 0x7c00 else 65520.0
+            mb = f2b((lo + hi) / 2)
+            for u in (mb - 1, mb, mb + 1, f2b(lo)):
+                vals += [b2f(u), b2f(u | 0x80000000)]
+        r = random.Random(23)
+        vals += [b2f(r.getrandbits(32)) for _ in range(200000)]
+        vals += [b2f(x) for x in (0x7f800000, 0xff800000, 0x7fc00000, 0xffc00000, 0x7f800001, 0x7fbfffff, 0x00000001,
+                                  0x807fffff, 0x33000000, 0x33000001, 0x32ffffff, 0x477fefff, 0x477ff000, 0x7f7fffff)]
+        n = len(vals)
+        return [("k_h2f", [("out", 4 * 65536), ("in", struct.pack("<65536H", *hs)), ("i32", 65536)], (256, 1), (256, 1), 0),
+                ("k_f2h", [("out", 2 * n), ("in", struct.pack(f"<{n}f", *vals)), ("i32", n)], ((n + 255) // 256, 1), (256, 1), 0)]
     if SET == "m5":
         r = random.Random(17); n = 65536; g = (n // 256, 1)
         # halves: 1/2 random bit patterns (NaN, inf, subnormal, signed zero all occur), 1/2 moderate values

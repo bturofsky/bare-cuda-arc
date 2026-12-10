@@ -113,7 +113,7 @@ typedef struct {
   struct { char name[32]; const char *ty; } *named; int cnamed;
   int nnamed;
 
-  int uses_subgroups, uses_barrier, uses_fma;
+  int uses_subgroups, uses_barrier, uses_fma, uses_h16cvt;
 
   /* destination census: how often each register is written, and its immediate if written once by mov <imm> */
   struct { char name[32]; int writes; int has_imm; long long imm; } *defs; int cdefs;
@@ -564,6 +564,36 @@ static int tc_op(ctx *c, const char *op, int a, int b) {
 static int tc_opi(ctx *c, const char *op, int a, int k) {
   int r = c->tmp++; sb_put(&c->out, "  %%t%d = %s i32 %%t%d, %d\n", r, op, a, k); return r;
 }
+/* exact f16 <-> f32 conversions in integer arithmetic (see the cvt lowering) */
+static const char H16CVT_IR[] =
+  "define internal spir_func float @bca_f16_to_f32(i16 %h) {\n"
+  "entry:\n"
+  "  %x = zext i16 %h to i32\n  %s0 = and i32 %x, 32768\n  %s = shl i32 %s0, 16\n"
+  "  %e0 = lshr i32 %x, 10\n  %e = and i32 %e0, 31\n  %m = and i32 %x, 1023\n"
+  "  %en = add i32 %e, 112\n  %enl = shl i32 %en, 23\n  %ml = shl i32 %m, 13\n  %nrm = or i32 %enl, %ml\n"
+  "  %inf = or i32 %ml, 2139095040\n"
+  "  %mf = uitofp i32 %m to float\n  %sub = fmul float %mf, 0x3E70000000000000\n  %subb = bitcast float %sub to i32\n"
+  "  %isz = icmp eq i32 %e, 0\n  %isi = icmp eq i32 %e, 31\n"
+  "  %a1 = select i1 %isi, i32 %inf, i32 %nrm\n  %a2 = select i1 %isz, i32 %subb, i32 %a1\n"
+  "  %r0 = or i32 %a2, %s\n  %mnz = icmp ne i32 %m, 0\n  %isnan = and i1 %isi, %mnz\n"
+  "  %r = select i1 %isnan, i32 2147483647, i32 %r0\n"            /* any half NaN -> NVIDIA's canonical 0x7fffffff */
+  "  %f = bitcast i32 %r to float\n  ret float %f\n}\n"
+  "define internal spir_func i16 @bca_f32_to_f16(float %f) {\n"
+  "entry:\n"
+  "  %u = bitcast float %f to i32\n  %s0 = lshr i32 %u, 16\n  %s = and i32 %s0, 32768\n  %a = and i32 %u, 2147483647\n"
+  /* normal half range: rebias, round to nearest even on the 13 dropped bits */
+  "  %b0 = sub i32 %a, 939524096\n  %base = lshr i32 %b0, 13\n  %rem = and i32 %a, 8191\n"
+  "  %gt = icmp ugt i32 %rem, 4096\n  %eq = icmp eq i32 %rem, 4096\n  %o0 = and i32 %base, 1\n  %od = icmp ne i32 %o0, 0\n"
+  "  %ti = and i1 %eq, %od\n  %up = or i1 %gt, %ti\n  %upi = zext i1 %up to i32\n  %nrm = add i32 %base, %upi\n"
+  /* subnormal half: mantissa with the implicit bit, shifted right by 126 - e (14..24; clamped to 31 below 2^-25) */
+  "  %e = lshr i32 %a, 23\n  %mm0 = and i32 %a, 8388607\n  %mm = or i32 %mm0, 8388608\n  %sh0 = sub i32 126, %e\n"
+  "  %big = icmp ugt i32 %sh0, 31\n  %sh = select i1 %big, i32 31, i32 %sh0\n"
+  "  %q = lshr i32 %mm, %sh\n  %one = shl i32 1, %sh\n  %msk = sub i32 %one, 1\n  %r2 = and i32 %mm, %msk\n  %hf = lshr i32 %one, 1\n"
+  "  %sg = icmp ugt i32 %r2, %hf\n  %se = icmp eq i32 %r2, %hf\n  %q0 = and i32 %q, 1\n  %qo = icmp ne i32 %q0, 0\n"
+  "  %st = and i1 %se, %qo\n  %su = or i1 %sg, %st\n  %sui = zext i1 %su to i32\n  %sub = add i32 %q, %sui\n"
+  "  %isn = icmp ugt i32 %a, 2139095040\n  %ovf = icmp uge i32 %a, 1199566848\n  %isnorm = icmp uge i32 %a, 947912704\n"
+  "  %v1 = select i1 %isnorm, i32 %nrm, i32 %sub\n  %v2 = select i1 %ovf, i32 31744, i32 %v1\n  %v3 = or i32 %v2, %s\n"
+  "  %v4 = select i1 %isn, i32 32767, i32 %v3\n  %r = trunc i32 %v4 to i16\n  ret i16 %r\n}\n";
 /* half (low/high 16 bits of an i32) -> float */
 static int tc_h2f(ctx *c, int v32, int hi) {
   int s = hi ? tc_opi(c, "lshr", v32, 16) : v32;
@@ -979,6 +1009,21 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     const char *dt = !strcmp(ds, "f16") ? "half" : mem_type(ds), *st = !strcmp(ss, "f16") ? "half" : mem_type(ss);
     if (!dt || !st || !strcmp(ds, "bf16") || !strcmp(ss, "bf16")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     int v = get_val(c, o2, !strcmp(st, "half") ? "i16" : st); CK(v);
+    /* f32 <-> f16 never use the device's half conversion: an Iris Xe GPU driver returned fpext(fptrunc(x)) == x
+       (rounding skipped; Iris Xe gate, m1 k_cvt). Exact integer helpers instead (round-to-nearest-even, subnormals,
+       +-inf, NaN -> NVIDIA's canonical 0x7fff), identical on every device. */
+    if (!strcmp(st, "float") && !strcmp(dt, "half") && (!rnd || !strcmp(rnd, "rn"))) {
+      int r = c->tmp++; c->uses_h16cvt = 1;
+      sb_put(&c->out, "  %%t%d = call spir_func i16 @bca_f32_to_f16(float %%t%d)\n", r, v);
+      CK(put_val(c, o1, "i16", r));
+      return 0;
+    }
+    if (!strcmp(st, "half") && !strcmp(dt, "float")) {
+      int r = c->tmp++; c->uses_h16cvt = 1;
+      sb_put(&c->out, "  %%t%d = call spir_func float @bca_f16_to_f32(i16 %%t%d)\n", r, v);
+      CK(put_val(c, o1, "float", r));
+      return 0;
+    }
     if (!strcmp(st, "half")) { int h = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i16 %%t%d to half\n", h, v); v = h; }
     int r = c->tmp++;
     if (!dflt && !sflt) {                                    /* int -> int: extension follows the SOURCE signedness */
@@ -2313,6 +2358,7 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
     sb_put(&hdr, "@__bca_shared = internal addrspace(3) global [%d x i8] undef, align 16\n", c.shared_bytes);
   if (c.gdefs.buf) { sb_put(&hdr, "%s", c.gdefs.buf); free(c.gdefs.buf); c.gdefs.buf = NULL; }
   if (c.helpers.buf) { sb_put(&hdr, "%s", c.helpers.buf); free(c.helpers.buf); c.helpers.buf = NULL; }
+  if (c.uses_h16cvt) sb_put(&hdr, "%s", H16CVT_IR);
   sb_put(&hdr, "\n");
   /* splice: header + body (with the kernel metadata attachment filled in) */
   {
