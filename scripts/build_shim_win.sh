@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 CUDA_INC=${CUDA_INC:-/usr/local/cuda-13.0.1/include}
 W=hw/shim/win
 make -s shim-win
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -I"$CUDA_INC" test/shim_suite.c -o "$W/shim_suite.exe" -L"$W" -lnvcuda
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -I"$CUDA_INC" test/shim_suite.c -o "$W/shim_suite.exe" -L"$W" -lnvcuda -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
 rm -f "$W/libnvcuda.a"                                    # import lib: build by-product, not shipped
 exports=$(x86_64-w64-mingw32-objdump -p "$W/nvcuda.dll" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' | grep -oE 'cu[A-Za-z0-9_]+' | sort)
 imports=$(x86_64-w64-mingw32-objdump -p "$W/shim_suite.exe" | awk '/DLL Name/{print $3}' | sort | tr '\n' ' ')
