@@ -174,6 +174,13 @@ import sys; sys.path.insert(0, "tools"); import cl_suites as S
 assert S.bad([1.0, 2.0], [1.0, 2.0]) == 0 and S.bad([1.0, 3.0], [1.0, 2.0]) == 1 and S.bad([1.0], [1.0, 2.0]) == 1
 PY
 
+python3 test/test_ab_normalise.py >/dev/null && ok "A/B NVIDIA-side PTX normaliser: only the documented semantics-preserving rewrites" || bad "A/B normaliser"
+python3 - <<'PY' && ok "recorded A/B: 11/11 cases bitwise identical, Quadro RTX 8000 vs Intel OpenCL (evidence/)" || bad "recorded A/B evidence"
+import json
+a = json.load(open("evidence/ab_rtx8000_20261210.json")); b = json.load(open("evidence/ab_intel_cpu_runtime_20261210.json"))
+assert "RTX 8000" in a["device"] and len(a["cases"]) == 11 and all(a["cases"][k]["sha256"] == b["cases"][k]["sha256"] for k in a["cases"])
+PY
+
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"
 if [ "$FAIL" -eq 0 ]; then

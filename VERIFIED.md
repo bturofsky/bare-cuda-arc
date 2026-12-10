@@ -124,3 +124,30 @@ Defect found by execution (invisible to validation): the barrier and shuffles we
 jump-threading duplicated `__syncthreads` into divergent paths (17 barrier calls instead of 9) and the reduction
 returned garbage; an unoptimised build returned 32896. Fixed: barrier, shuffles and the kernel carry
 `convergent nounwind`, as clang marks every OpenCL function.
+
+## 10. 2026-12-10 — bitwise A/B against NVIDIA: 11/11 cases identical, Quadro RTX 8000 vs Intel OpenCL
+
+`tools/ab_run.py`: the SAME PTX and the SAME inputs (non-integer random floats from per-case seeds, so rounding and
+evaluation order would show) run (A) natively on a **Quadro RTX 8000** through the CUDA driver API (libcuda,
+`cuModuleLoadData` of the PTX, CUDA 13.2 driver 595.84) and (B) through the translated SPIR-V on Intel's OpenCL
+runtime (CPU device — Iris Xe GPU pending). Every output word compared.
+
+| Case | Words | sha256:16 (both sides) |
+|---|---|---|
+| vectorAdd, N = 1,000,003 | 1,000,003 | `fd59ac23a05b9c70` |
+| scale (f32 param) | 4,096 | `03cca70fb85ca456` |
+| scaleLoop (grid-stride) | 4,096 | `295ac685ab519cac` |
+| blockSum (`__shared__` tree reduction, random floats) | 1 | `8b100322a8cf9d45` |
+| atomicCount | 1 | `50c8ba3a6170f0a2` |
+| dualSum (two pooled `__shared__` arrays) | 2 | `9d303cd921bc43e0` |
+| warpSum (butterfly shuffles, random floats) | 1,024 | `3a9f1e9450e7b023` |
+| warpScan (`shfl.up` + `d\|p` + `@p` adds) | 1,024 | `df2f5d902d98c823` |
+| sel64Off (`selp.u64` address math) | 1,024 | `bec4e3ac7b675365` |
+| shflTest (`shfl.idx` broadcast) | 1,024 | `4e2aa203eb4fc1e0` |
+| selpTest (`selp.f32` immediate) | 1,024 | `72e085e736e6e8f0` |
+
+**ALL BITWISE IDENTICAL** (`python tools/ab_run.py compare`). Records: `evidence/ab_rtx8000_20261210.json`,
+`evidence/ab_intel_cpu_runtime_20261210.json`. NVIDIA side loads each fixture through `nv_normalise` (tested by
+`test/test_ab_normalise.py`): cuobjdump dump headers dropped; `.target` -> `sm_75`; pre-Volta `shfl` -> `shfl.sync`
+full mask; and two hand-authored-fixture defects made valid without changing values (`add.s64` with a 32-bit
+register holding an immediate; `.reg %r<6>` used up to `%r6`). The Intel side translates the ORIGINAL fixtures.

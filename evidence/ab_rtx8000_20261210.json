@@ -1,0 +1,52 @@
+{
+ "backend": "cuda",
+ "device": "Quadro RTX 8000",
+ "utc": "2026-12-10T03:49:03Z",
+ "cases": {
+  "vectorAdd_1M": {
+   "bytes": 4000012,
+   "sha256": "fd59ac23a05b9c705899940fe0eda7814c24b43cb03a2c8aecd356ddded8ed5e"
+  },
+  "scale": {
+   "bytes": 16384,
+   "sha256": "03cca70fb85ca456da0d1f40b68ddab6152eaeeb2bd50ba5d01a146f2332042e"
+  },
+  "scaleLoop": {
+   "bytes": 16384,
+   "sha256": "295ac685ab519cacc760374c8b38bd56d64de3dd2928702b7fae5a3e2a0dd91c"
+  },
+  "blockSum": {
+   "bytes": 4,
+   "sha256": "8b100322a8cf9d45fca5ea4d321a4d0d0e1c6bbbec77cd7c07c6901a62952b3f"
+  },
+  "atomicCount": {
+   "bytes": 4,
+   "sha256": "50c8ba3a6170f0a2fb6736ece8a603576ef6309a35e810911599bc6211b554a9"
+  },
+  "dualSum": {
+   "bytes": 8,
+   "sha256": "9d303cd921bc43e0be4863f0d4456a8a5b1591c87ce3b1c5eb50e005e3527aae"
+  },
+  "warpSum": {
+   "bytes": 4096,
+   "sha256": "3a9f1e9450e7b0230159fb8cedd1572e50a5363d65f9c648a162df95b25d1bd6"
+  },
+  "warpScan": {
+   "bytes": 4096,
+   "sha256": "df2f5d902d98c8235f2ef60f999a065ea97fadaf3d453c730f681ecb4a4e6a2f"
+  },
+  "sel64Off": {
+   "bytes": 4096,
+   "sha256": "bec4e3ac7b6753653e80f65a17a279e2e0351e721ed6001c4ee94bb06850f08e"
+  },
+  "shflTest": {
+   "bytes": 4096,
+   "sha256": "4e2aa203eb4fc1e0681de398b5bbc5debd5c43a9896457aa8e4dc6c29de26d18"
+  },
+  "selpTest": {
+   "bytes": 4096,
+   "sha256": "72e085e736e6e8f09f821b85f90387ed65b1f8835cb0bad02da24ab2debce416"
+  }
+ },
+ "note": "cuda backend loads PTX via nv_normalise (dump headers dropped; sm_75 target; pre-Volta shfl -> shfl.sync full mask; add.s64 32-bit-immediate register -> immediate; .reg counts widened to cover uses)"
+}
