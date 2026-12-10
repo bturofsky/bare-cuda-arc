@@ -1,0 +1,30 @@
+{
+ "set": "m6",
+ "backend": "cuda",
+ "device": "Quadro RTX 8000",
+ "ptx_sha256": "c3b8a48cdbbc78f84cc61cede322271ad6b285843b9a9968f14409441a422139",
+ "cases": {
+  "k_mem": [
+   {
+    "bytes": 524288,
+    "sha256": "2658727be0c16256c83812d37efc02494db3e390308e4f321b1ab09a59f20ebd"
+   },
+   {
+    "bytes": 64,
+    "sha256": "e3b6aa058e8fdbd2e79ebd4c3174d4df5a5fd033654d3c5c6b490675677495da"
+   }
+  ],
+  "k_bits": [
+   {
+    "bytes": 2097152,
+    "sha256": "da61bee8cbb618c7f5e34d9d5d04aebaa0ff1a4633c614ad693d5c4e992c2107"
+   }
+  ],
+  "k_warp": [
+   {
+    "bytes": 1048576,
+    "sha256": "e5ac4edcbace2fcc904edba9041cd70ed5b10c4ed0f59fff98961bffae28309f"
+   }
+  ]
+ }
+}

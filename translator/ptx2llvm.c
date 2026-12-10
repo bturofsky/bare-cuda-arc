@@ -248,7 +248,7 @@ static long long imm_value(const char *o) {
 static int get_val_core(ctx *c, const char *o, const char *want) {
   if (o[0] == '%') {
     if (!strncmp(o, "%tid.", 5) || !strncmp(o, "%ctaid.", 7) || !strncmp(o, "%ntid.", 6) || !strncmp(o, "%nctaid.", 8) ||
-        !strcmp(o, "%laneid")) {
+        !strcmp(o, "%laneid") || !strncmp(o, "%lanemask_", 10)) {
       snprintf(c->fail, sizeof(c->fail), "special register %s used as a direct operand", o); return -1;
     }
     const char *ty = slot_type_of(c, o);
@@ -465,6 +465,21 @@ static int special_reg(ctx *c, const char *src) {
     int v = c->tmp++; c->uses_subgroups = 1;
     sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z22get_sub_group_local_idv()\n", v);
     return v;
+  }
+  /* lane masks (warp = the 32-wide sub-group): eq = 1<<lane, lt = eq-1, le = (eq<<1)-1, gt = ~le, ge = ~lt */
+  if (!strncmp(src, "%lanemask_", 10)) {
+    const char *k = src + 10;
+    if (strcmp(k, "eq") && strcmp(k, "lt") && strcmp(k, "le") && strcmp(k, "gt") && strcmp(k, "ge")) return -2;
+    int l = c->tmp++, e = c->tmp++, r = c->tmp++; c->uses_subgroups = 1;
+    sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z22get_sub_group_local_idv()\n  %%t%d = shl i32 1, %%t%d\n", l, e, l);
+    if (!strcmp(k, "eq")) sb_put(&c->out, "  %%t%d = add i32 %%t%d, 0\n", r, e);
+    else if (!strcmp(k, "lt")) sb_put(&c->out, "  %%t%d = sub i32 %%t%d, 1\n", r, e);
+    else if (!strcmp(k, "ge")) { int t = c->tmp++; sb_put(&c->out, "  %%t%d = sub i32 %%t%d, 1\n  %%t%d = xor i32 %%t%d, -1\n", t, e, r, t); }
+    else { int t = c->tmp++, u = c->tmp++;                              /* le / gt (lane 31: shl by 1 wraps to 0 -> -1) */
+      sb_put(&c->out, "  %%t%d = shl i32 %%t%d, 1\n  %%t%d = sub i32 %%t%d, 1\n", t, e, u, t);
+      if (!strcmp(k, "le")) sb_put(&c->out, "  %%t%d = add i32 %%t%d, 0\n", r, u);
+      else sb_put(&c->out, "  %%t%d = xor i32 %%t%d, -1\n", r, u); }
+    return r;
   }
   return -2; /* not a special register */
 }
@@ -1144,6 +1159,34 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       return 0;
     }
   }
+  if (!strcmp(op, "rcp.rn.f32")) {
+    int x = get_val(c, o2, "float"); CK(x);
+    int t0 = c->tmp; c->tmp += 16; c->uses_fma |= 1;
+    sb_put(&c->out,
+           "  %%t%d = fdiv float 1.0, %%t%d\n  %%t%d = fneg float %%t%d\n"
+           "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float 1.0)\n"
+           "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float %%t%d)\n"
+           "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float 1.0)\n"
+           "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float %%t%d)\n",
+           t0, x, t0 + 1, x, t0 + 2, t0 + 1, t0, t0 + 3, t0 + 2, t0, t0, t0 + 4, t0 + 1, t0 + 3, t0 + 5, t0 + 4, t0 + 3, t0 + 3);
+    /* specials from the bits: |x| == 0 -> copysign(inf), |x| == inf -> copysign(0); otherwise the refined value */
+    sb_put(&c->out,
+           "  %%t%d = bitcast float %%t%d to i32\n  %%t%d = and i32 %%t%d, 2147483647\n  %%t%d = and i32 %%t%d, -2147483648\n"
+           "  %%t%d = icmp eq i32 %%t%d, 0\n  %%t%d = icmp eq i32 %%t%d, 2139095040\n"
+           "  %%t%d = or i32 %%t%d, 2139095040\n  %%t%d = bitcast float %%t%d to i32\n"
+           "  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n"
+           "  %%t%d = bitcast i32 %%t%d to float\n",
+           t0 + 6, x, t0 + 7, t0 + 6, t0 + 8, t0 + 6, t0 + 9, t0 + 7, t0 + 10, t0 + 7, t0 + 11, t0 + 8, t0 + 12, t0 + 5,
+           t0 + 13, t0 + 10, t0 + 8, t0 + 12, t0 + 14, t0 + 9, t0 + 11, t0 + 13, t0 + 15, t0 + 14);
+    /* the first quotient already infinite (1/x overflows: x a tiny denormal): it is the result; refining it gives NaN */
+    int yb = c->tmp++, ya = c->tmp++, yi = c->tmp++, ys = c->tmp++;
+    sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n  %%t%d = and i32 %%t%d, 2147483647\n"
+           "  %%t%d = icmp eq i32 %%t%d, 2139095040\n  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n",
+           yb, t0, ya, yb, yi, ya, ys, yi, t0, t0 + 15);
+    int r = nan_canon(c, ys);
+    CK(put_val(c, o1, "float", r));
+    return 0;
+  }
   if (!strcmp(op, "rcp.approx.f32") || !strcmp(op, "div.approx.f32") || !strcmp(op, "div.full.f32")) {
     int a, b;
     if (op[0] == 'r') { a = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i32 1065353216 to float\n", a); b = get_val(c, o2, "float"); CK(b); }
@@ -1274,7 +1317,11 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
   /* ---- warp-level: full mask only (one CUDA warp = one 32-wide sub-group) -------------------------------------- */
   if (!strcmp(op, "bar.warp.sync")) {
     if (!(is_int_imm(o1) && (imm_value(o1) & 0xffffffffLL) == 0xffffffffLL) && !reg_is_full_mask(c, o1)) {
-      snprintf(c->fail, sizeof(c->fail), "bar.warp.sync with a partial mask %s unsupported", o1); return 2;
+      /* partial mask: the lanes of one sub-group are the SIMD lanes of one hardware thread (lockstep), so only memory
+         visibility among them is needed — a workgroup-scope fence; an execution barrier could wait on lanes outside the
+         mask that never arrive */
+      sb_put(&c->out, "  fence syncscope(\"workgroup\") acq_rel\n");
+      return 0;
     }
     c->uses_subgroups = 1; c->uses_intr |= 1024;
     sb_put(&c->out, "  call spir_func void @_Z17sub_group_barrierj(i32 1) #0\n");
@@ -1283,7 +1330,10 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
   if (!strcmp(op, "vote.ballot.sync.b32") || !strcmp(op, "vote.sync.ballot.b32") || !strcmp(op, "vote.sync.all.pred") ||
       !strcmp(op, "vote.sync.any.pred") || !strcmp(op, "vote.all.sync.pred") || !strcmp(op, "vote.any.sync.pred")) {
     const char *mk = o4[0] ? o4 : o3;
-    if (!(is_int_imm(mk) && (imm_value(mk) & 0xffffffffLL) == 0xffffffffLL) && !reg_is_full_mask(c, mk)) {
+    int partial = !(is_int_imm(mk) && (imm_value(mk) & 0xffffffffLL) == 0xffffffffLL) && !reg_is_full_mask(c, mk);
+    /* ballot with a partial member mask: the ballot of the active lanes ANDed with the mask (lanes outside the mask
+       never contribute a bit); all/any with a partial mask stay refused */
+    if (partial && !strstr(op, "ballot")) {
       snprintf(c->fail, sizeof(c->fail), "%s with a partial mask %s unsupported", op, mk); return 2;
     }
     int neg = o2[0] == '!';
@@ -1295,6 +1345,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       c->uses_intr |= 2048;
       int v = c->tmp++, r = c->tmp++;
       sb_put(&c->out, "  %%t%d = call spir_func <4 x i32> @_Z16sub_group_balloti(i32 %%t%d) #0\n  %%t%d = extractelement <4 x i32> %%t%d, i32 0\n", v, pi, r, v);
+      if (partial) { int m = get_val(c, mk, "i32"); CK(m); int a = c->tmp++; sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", a, r, m); r = a; }
       CK(put_val(c, o1, "i32", r));
     } else {
       int all = strstr(op, "all") != NULL;
@@ -1586,6 +1637,42 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     }
     return 0;
   }
+  if (!strcmp(op, "nanosleep.u32")) return 0;
+  if (!strcmp(op, "brev.b32")) {
+    int v = get_val(c, o2, "i32"); CK(v);
+    static const unsigned mk[5] = {0x55555555u, 0x33333333u, 0x0f0f0f0fu, 0x00ff00ffu, 0x0000ffffu};
+    for (int k = 0; k < 5; k++) {          /* v = ((v >> s) & m) | ((v & m) << s), s = 1, 2, 4, 8, 16 */
+      int sh = 1 << k, a = c->tmp++, b = c->tmp++, d = c->tmp++, e = c->tmp++, f = c->tmp++;
+      sb_put(&c->out, "  %%t%d = lshr i32 %%t%d, %d\n  %%t%d = and i32 %%t%d, %d\n  %%t%d = and i32 %%t%d, %d\n"
+             "  %%t%d = shl i32 %%t%d, %d\n  %%t%d = or i32 %%t%d, %%t%d\n",
+             a, v, sh, b, a, (int)mk[k], d, v, (int)mk[k], e, d, sh, f, b, e);
+      v = f;
+    }
+    CK(put_val(c, o1, "i32", v));
+    return 0;
+  }      /* PTX: suspends for AT MOST the given time; a no-op is valid */
+  /* shared-memory atomic add (atom returns the old value; red discards it): workgroup scope, relaxed */
+  if (!strncmp(op, "atom.shared.add.", 16) || !strncmp(op, "red.shared.add.", 15)) {
+    int red = op[0] == 'r';
+    const char *ty = op_type(op);
+    if (!ty || (strcmp(ty, "i32") && strcmp(ty, "float"))) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    int p = shared_ptr(c, red ? o1 : o2); CK(p);
+    int v = get_val(c, red ? o2 : o3, ty); CK(v);
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = atomicrmw %s ptr addrspace(3) %%t%d, %s %%t%d syncscope(\"workgroup\") monotonic, align 4\n",
+           r, strcmp(ty, "float") ? "add" : "fadd", p, ty, v);
+    if (!red) CK(put_val(c, o1, ty, r));
+    return 0;
+  }
+  if (!strcmp(op, "red.global.add.u32") || !strcmp(op, "red.global.add.s32") || !strcmp(op, "red.global.add.f32")) {
+    const char *ty = op_type(op);                      /* red = reduction without a result: atomicrmw, value discarded */
+    int p = global_ptr(c, o1); CK(p);
+    int v = get_val(c, o2, ty); CK(v);
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = atomicrmw %s ptr addrspace(1) %%t%d, %s %%t%d syncscope(\"device\") monotonic, align 4\n",
+           r, strcmp(ty, "float") ? "add" : "fadd", p, ty, v);
+    return 0;
+  }
   if (!strcmp(op, "atom.global.add.u32") || !strcmp(op, "atom.global.add.s32") || !strcmp(op, "atom.global.add.f32")) {
     const char *ty = op_type(op);
     int p = global_ptr(c, o2); CK(p);
@@ -1617,10 +1704,8 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     const char *mode = strstr(op, ".up.") ? "up" : strstr(op, ".down.") ? "down"
                      : strstr(op, ".bfly.") ? "bfly" : strstr(op, ".idx.") ? "idx" : NULL;
     if (!mode || !strstr(op, ".b32")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
-    if (ntok == 6 && strcmp(tok[5], "-1") && strcmp(tok[5], "0xffffffff") && strcmp(tok[5], "0xFFFFFFFF") &&
-        !(tok[5][0] == '%' && reg_is_full_mask(c, tok[5]))) {
-      snprintf(c->fail, sizeof(c->fail), "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
-    }
+    /* a partial member mask only names the participating lanes; reading a lane outside it is undefined in CUDA, so a
+       full sub-group shuffle gives every participating lane the exact CUDA value (the mask needs no code) */
     if (ntok < 5 || ntok > 6) { snprintf(c->fail, sizeof(c->fail), "shfl operand count %d", ntok - 1); return 2; }
     char dst[TOKLEN], pdst[TOKLEN] = "";
     snprintf(dst, sizeof dst, "%s", o1);
@@ -1728,7 +1813,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     sb_put(&c->out, "  br label %%%s\n", o1[0] == '$' ? o1 + 1 : o1);
     return 1; /* terminated */
   }
-  if (!strcmp(op, "ret")) {
+  if (!strcmp(op, "ret") || !strcmp(op, "exit")) {           /* exit ends the thread: in a kernel, the same as ret */
     sb_put(&c->out, "  ret void\n");
     return 1;
   }
@@ -1849,6 +1934,21 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
     size_t cl = strlen(core); char tail[8] = ""; size_t tl = 0;
     while (cl && (core[cl - 1] == '}' || core[cl - 1] == ';')) { if (tl < 7) { memmove(tail + 1, tail, tl + 1); tail[0] = core[cl - 1]; tl++; } core[--cl] = 0; }
     if (!cl || core[0] == '%' || core[0] == '[' || isdigit((unsigned char)core[0]) || core[0] == '-') continue;
+    char *bar = strchr(core, '|');
+    if (bar) {                                     /* shfl `r0|p`: rewrite each half (`%r0|%p`) */
+      *bar = 0;
+      char part[2][TOKLEN]; const char *src[2] = {core, bar + 1};
+      for (int h = 0; h < 2; h++) {
+        snprintf(part[h], TOKLEN, "%.300s", src[h]);
+        for (int i = 0; i < c->nnamed; i++)
+          if (src[h][0] != '%' && c->named[i].name[0] == '%' && !strcmp(c->named[i].name + 1, src[h])) {
+            snprintf(part[h], TOKLEN, "%%%.300s", src[h]); break;
+          }
+      }
+      char nt[TOKLEN]; snprintf(nt, sizeof nt, "%.*s%.240s|%.240s%.7s", lb, s, part[0], part[1], tail);
+      snprintf(tok[k], TOKLEN, "%s", nt);
+      continue;
+    }
     for (int i = 0; i < c->nnamed; i++)
       if (c->named[i].name[0] == '%' && !strcmp(c->named[i].name + 1, core)) {
         char nt[TOKLEN]; snprintf(nt, sizeof nt, "%.*s%%%.300s%.7s", lb, s, core, tail);
@@ -1858,8 +1958,33 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
   char *f = strstr(tok[0], ".ftz");
   c->ftz = 0;
   if (f && strstr(tok[0], "f32")) { memmove(f, f + 4, strlen(f + 4) + 1); c->ftz = 1; }
+  /* ld.volatile / st.volatile (CUB warp-synchronous scans, cross-block flags): the plain form, every emitted memory
+     access marked volatile so LLVM can neither cache, merge nor drop it */
+  char *vq = (!strncmp(tok[0], "ld.", 3) || !strncmp(tok[0], "st.", 3)) ? strstr(tok[0], ".volatile") : NULL;
+  if (vq) memmove(vq, vq + 9, strlen(vq + 9) + 1);
+  /* ld/st.relaxed.{cta,gpu,sys}: aligned 32/64-bit accesses are single transactions on the device; kept as volatile
+     accesses (ordering comes from the fences CUB places around them, which are translated) */
+  if (!vq && (!strncmp(tok[0], "ld.", 3) || !strncmp(tok[0], "st.", 3))) {
+    static const char *rel[] = {".relaxed.gpu", ".relaxed.sys", ".relaxed.cta"};
+    for (int ri = 0; ri < 3 && !vq; ri++) {
+      char *rq = strstr(tok[0], rel[ri]);
+      if (rq) { memmove(rq, rq + 12, strlen(rq + 12) + 1); vq = rq; }
+    }
+  }
+  size_t start = c->out.len;
   int r = exec_stmt_core(c, tok, ntok);
   c->ftz = 0;
+  if (vq && r == 0) {
+    sbuf vb = {0};
+    const char *q = c->out.buf + start;
+    while (*q) {
+      if (!strncmp(q, " = load ", 8) && strncmp(q + 8, "volatile", 8)) { sb_put(&vb, " = load volatile "); q += 8; continue; }
+      if (!strncmp(q, "  store ", 8) && strncmp(q + 8, "volatile", 8)) { sb_put(&vb, "  store volatile "); q += 8; continue; }
+      sb_put(&vb, "%c", *q++);
+    }
+    c->out.len = start; c->out.buf[start] = 0;
+    if (vb.buf) { sb_put(&c->out, "%s", vb.buf); free(vb.buf); }
+  }
   return r;
 }
 
@@ -2049,7 +2174,19 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
             if (al) align = atoi(al + 6);
             const char *lb = strrchr(t, '[');
             const char *b8 = strstr(t, ".b8");
-            if (!b8 || !lb) { snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .shared form: %s", t); return 2; }
+            if (!b8 || !lb) {                         /* scalar: .shared [.align A] .TYPE NAME; -> b8[sizeof TYPE] */
+              char ty[16] = "", nm2[NAMELEN] = ""; int al2 = 0, k2 = 0;
+              if (sscanf(t, ".shared .align %d .%15s %511[^; \t]", &al2, ty, nm2) == 3 || sscanf(t, ".shared .%15s %511[^; \t]", ty, nm2) == 2) {
+                k2 = (ty[1] == '8') ? 1 : !strcmp(ty + 1, "16") ? 2 : !strcmp(ty + 1, "32") ? 4 : !strcmp(ty + 1, "64") ? 8 : 0;
+              }
+              if (!k2 || !nm2[0] || strchr(nm2, '[')) { snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .shared form: %s", t); return 2; }
+              GROW(c.shared, c.nshared, c.cshared);
+              c.shared_bytes = (c.shared_bytes + (al2 ? al2 : k2) - 1) / (al2 ? al2 : k2) * (al2 ? al2 : k2);
+              snprintf(c.shared[c.nshared].name, NAMELEN, "%s", nm2);
+              c.shared[c.nshared].offset = c.shared_bytes; c.shared[c.nshared].size = k2;
+              c.shared_bytes += k2; c.nshared++;
+              goto shared_next;
+            }
             const char *nm = b8 + 3;
             while (*nm == ' ') nm++;
             size_t nl2 = (size_t)(lb - nm);
@@ -2067,6 +2204,7 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
             c.nshared++;
             c.shared_bytes = off + size;
           }
+          shared_next:;
         }
         if (nl >= scopes[sc][1]) break;
         q = nl + 1;
@@ -2089,27 +2227,41 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
       while (*s0 == ' ' || *s0 == '\t') s0++;
       if (*s0 == '{') { s0++; while (*s0 == ' ' || *s0 == '\t') s0++; }   /* inline-asm scope opener */
       if (!strncmp(s0, ".reg", 4) && !strchr(s0, '<')) {                   /* .reg .TYPE %a, %b;  (scoped, by name) */
-        char rt[32] = ""; int consumed = 0;
-        if (sscanf(s0, ".reg %31s %n", rt, &consumed) == 1 && reg_decl_type(rt)) {
-          for (char *r0 = strtok(s0 + consumed, " \t,;}"); r0; r0 = strtok(NULL, " \t,;}")) {
-            char rb[40]; const char *r = r0;
-            if (r0[0] != '%') { if (!isalpha((unsigned char)r0[0]) && r0[0] != '_') continue; snprintf(rb, sizeof rb, "%%%.30s", r0); r = rb; }
-            int k = -1;
-            for (int i = 0; i < c.nnamed; i++) if (!strcmp(c.named[i].name, r)) k = i;
-            if (k >= 0 && strcmp(c.named[k].ty, reg_decl_type(rt))) {
-              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: scoped register %s redeclared as %s", r, rt); return 2;
+        /* one line may hold several `.reg` declarations AND statements (inline asm on one line:
+           `{ .reg .f32 r0; .reg .pred p; shfl.sync.down.b32 r0|p, ...; @p add.f32 r0, r0, %f14; }`): each `;`-segment
+           is parsed on its own; names come only from `.reg` segments; the first statement segment onward goes to the
+           ordinary register pass below */
+        char *seg = s0, *rest = NULL;
+        while (seg && *seg) {
+          char *semi = strchr(seg, ';');
+          if (semi) *semi = 0;
+          char *d = seg; while (*d == ' ' || *d == '\t' || *d == '{') d++;
+          if (strncmp(d, ".reg", 4) != 0) { if (semi) *semi = ';'; rest = seg; break; }
+          char rt[32] = ""; int consumed = 0;
+          if (sscanf(d, ".reg %31s %n", rt, &consumed) == 1 && reg_decl_type(rt)) {
+            for (char *r0 = strtok(d + consumed, " \t,}"); r0; r0 = strtok(NULL, " \t,}")) {
+              char rb[40]; const char *r = r0;
+              if (r0[0] != '%') { if (!isalpha((unsigned char)r0[0]) && r0[0] != '_') continue; snprintf(rb, sizeof rb, "%%%.30s", r0); r = rb; }
+              int k = -1;
+              for (int i = 0; i < c.nnamed; i++) if (!strcmp(c.named[i].name, r)) k = i;
+              if (k >= 0 && strcmp(c.named[k].ty, reg_decl_type(rt))) {
+                snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: scoped register %s redeclared as %s", r, rt); return 2;
+              }
+              if (k < 0) {
+                GROW(c.named, c.nnamed, c.cnamed);
+                snprintf(c.named[c.nnamed].name, 32, "%.31s", r); c.named[c.nnamed].ty = reg_decl_type(rt); c.nnamed++;
+              }
+              slot_type_of(&c, r);
             }
-            if (k < 0) {
-              GROW(c.named, c.nnamed, c.cnamed);
-              snprintf(c.named[c.nnamed].name, 32, "%.31s", r); c.named[c.nnamed].ty = reg_decl_type(rt); c.nnamed++;
-            }
-            slot_type_of(&c, r);
           }
+          seg = semi ? semi + 1 : NULL;
         }
-        q = nl + 1; continue;
+        if (!rest) { q = nl + 1; continue; }
+        s0 = rest;                                         /* statements on the same line: ordinary pass */
+        while (*s0 == ' ' || *s0 == '\t') s0++;
       }
       if (*s0 == '.') { q = nl + 1; continue; } /* directives (.reg decls etc.) */
-      char *t = strtok(s0, " \t,");
+      char *t = strtok(s0, " \t,|");                         /* `|`: shfl d|p names two registers */
       while (t) {
         while (*t == '{') t++;                                    /* vector operands {%a, %b} and inline-asm scopes */
         size_t tl = strlen(t);
@@ -2119,7 +2271,7 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
           if (bar) { *bar = 0; slot_type_of(&c, t); if (bar[1] == '%') slot_type_of(&c, bar + 1); }
           else slot_type_of(&c, t);
         }
-        t = strtok(NULL, " \t,");
+        t = strtok(NULL, " \t,|");
       }
     }
     if (nl >= end) break;
@@ -2267,6 +2419,12 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
         while (*sp && *sp != ' ' && *sp != '\t' && (size_t)(w - pred) < sizeof pred - 1) *w++ = *sp++;
         *w = 0;
         while (*sp == ' ' || *sp == '\t') sp++;
+        if (pred[0] != '%' && *sp) {                         /* bare scoped predicate (inline asm `.reg .pred p;`) */
+          for (int i = 0; i < c.nnamed; i++)
+            if (c.named[i].name[0] == '%' && !strcmp(c.named[i].name + 1, pred)) {
+              char t2[TOKLEN]; snprintf(t2, sizeof t2, "%%%.500s", pred); snprintf(pred, sizeof pred, "%s", t2); break;
+            }
+        }
         if (pred[0] != '%' || !*sp) { snprintf(c.fail, sizeof(c.fail), "bad predicated stmt: %s", s); rc = 2; break; }
         pred_reg = 1;
         s = sp;
@@ -2415,10 +2573,18 @@ static char *sc_dup(const char *x) { size_t n = strlen(x) + 1; char *r = malloc(
 static int sc_ident(int ch) { return isalnum(ch) || ch == '_' || ch == '$'; }
 
 static int sc_visible(sc_decl *d, int nd, sc_range *rg, int nr, const char *nm, int below) {
-  for (int i = 0; i < nd; i++) if (d[i].depth < below && !strcmp(d[i].orig, nm)) return 1;
+  /* names compare WITHOUT their '%': a bare inline-asm register `r0` is renamed `%r0` later and would collide with
+     the function's `%r0` (CUB WarpReduceShfl: `{ .reg .f32 r0; ... }` inside a function with `.reg .b32 %r<N>`) */
+  const char *n0 = nm[0] == '%' ? nm + 1 : nm;
+  for (int i = 0; i < nd; i++) {
+    const char *o0 = d[i].orig[0] == '%' ? d[i].orig + 1 : d[i].orig;
+    if (d[i].depth < below && !strcmp(o0, n0)) return 1;
+  }
   for (int i = 0; i < nr; i++) {
-    size_t pl = strlen(rg[i].prefix);
-    if (strncmp(nm, rg[i].prefix, pl) || !nm[pl]) continue;
+    const char *pf = rg[i].prefix[0] == '%' ? rg[i].prefix + 1 : rg[i].prefix;
+    size_t pl = strlen(pf);
+    nm = n0;
+    if (strncmp(nm, pf, pl) || !nm[pl]) continue;
     const char *q = nm + pl; int digits = 1;
     for (const char *z = q; *z; z++) if (!isdigit((unsigned char)*z)) digits = 0;
     if (digits && strtol(q, NULL, 10) < rg[i].count) return 1;
@@ -2505,12 +2671,44 @@ static char *scope_rename(const char *ptx, size_t len, size_t *out_len) {
   return o.buf;
 }
 
+/* one statement per line: inline asm often packs several onto one line (CUB WarpReduceShfl:
+   `{ .reg .f32 r0; .reg .pred p; shfl.sync.down.b32 r0|p, ...; @p add.f32 r0, r0, %f; mov.f32 %f2, r0;}`) and the
+   statement walker reads one statement per line — the statements after a leading `.reg` were silently skipped.
+   Splits after every ';' that is followed by more text on the same line; braces stay with their statements. */
+static char *split_statements(const char *ptx, size_t len, size_t *out_len) {
+  sbuf o = {0};
+  size_t i = 0;
+  while (i < len) {
+    size_t e = i; while (e < len && ptx[e] != '\n') e++;
+    const char *l = ptx + i; size_t ll = e - i;
+    size_t k = 0; while (k < ll && (l[k] == ' ' || l[k] == '\t')) k++;
+    int comment = k + 1 < ll && l[k] == '/' && l[k + 1] == '/';
+    size_t from = 0;
+    if (!comment)
+      for (size_t j = 0; j < ll; j++) {
+        if (l[j] != ';') continue;
+        size_t r = j + 1; while (r < ll && (l[r] == ' ' || l[r] == '\t')) r++;
+        if (r < ll && l[r] != '}' && !(r + 1 < ll && l[r] == '/' && l[r + 1] == '/')) {
+          sb_put(&o, "%.*s\n", (int)(j + 1 - from), l + from);
+          from = r;
+        }
+      }
+    sb_put(&o, "%.*s\n", (int)(ll - from), l + from);
+    i = e + 1;
+  }
+  if (!o.buf) o.buf = calloc(1, 1);
+  *out_len = o.len;
+  return o.buf;
+}
+
 static int translate_core(const char *ptx, size_t ptx_len, const char *kernel_name, char *out, size_t out_cap,
                           char **out_alloc, size_t *out_len, char *err, size_t err_cap) {
   ctx *cp = calloc(1, sizeof *cp);
   if (!cp) { snprintf(err, err_cap, "out of memory"); return -1; }
-  size_t slen = 0;
-  char *scoped = scope_rename(ptx, ptx_len, &slen);
+  size_t slen = 0, plen = 0;
+  char *split = split_statements(ptx, ptx_len, &plen);
+  char *scoped = split ? scope_rename(split, plen, &slen) : NULL;
+  free(split);
   if (!scoped || slen == 0) { free(scoped); free(cp); snprintf(err, err_cap, "out of memory (scope pass)"); return -1; }
   int rc = translate_body(cp, scoped, slen, kernel_name, out, out_cap, out_alloc, out_len, err, err_cap);
   free(scoped);

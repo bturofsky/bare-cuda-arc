@@ -684,3 +684,27 @@ specials, 200,000 random bit patterns (f2h): **bitwise identical to the RTX 8000
 
 **Windows packaging:** the laptop needed MinGW's libgcc_s_seh-1 / libwinpthread-1 next to the exes; both are now linked
 statically, every DLL/exe imports only KERNEL32, msvcrt and our own DLLs (0eed718).
+
+## 31. 2026-12-10 — milestone 6: llama.cpp's remaining instruction gaps; three translator bugs found by the fixture
+
+Of the 20 llama.cpp modules (with kernels) still refused after section 27c, **7 now translate completely**
+(123 / 136): count_equal (`red.global.add`), mxfp4 quantize (`rcp.rn.f32`), the CUB scan / reduce / radix-sort kernels
+(`st.relaxed.gpu`, `brev.b32`, `%lanemask_*`, `red/atom.shared.add`, partial-mask ballot / shuffle / warp sync, `exit`,
+scalar `__shared__`), the all-reduce kernel (`st.volatile.global`, `nanosleep`), two flash-attention reductions (CUB's
+one-line `d|p` shuffle). Lowering: volatile and relaxed-scope accesses as LLVM volatile loads/stores; red = atomicrmw
+with the result discarded; `nanosleep` a no-op (PTX: "at most"); `exit` = `ret`; partial member masks: ballot ANDed with
+the mask, shuffle unchanged (reads outside the mask are undefined in CUDA), warp sync = workgroup fence (sub-group lanes
+run in lockstep); `rcp.rn.f32` = approximate quotient + two fma steps (Markstein), specials from the bits.
+
+**Fixture m6** (`cuda/m6_kernels.cu`, nvcc 13.0; `red` forced by inline asm because nvcc 13 emits `atom` even when the
+result is unused — a fixture that never reaches `red` would have been a green with no red): **4/4 outputs bitwise vs the
+RTX 8000** on Intel's CPU runtime, incl. `rcp.rn` over every exponent, zero, infinity, NaN and denormals. The first run
+found three real translator bugs, each fixed and then re-run:
+1. `rcp.rn` of a tiny denormal: the first quotient was already infinite and refining it gave NaN (39 values).
+2. Scoped inline-asm registers declared WITHOUT `%` (`{ .reg .f32 r0; ... }`) were renamed `%r0` and collided with the
+   function's own `%r0`: scope shadowing now compares names without their `%`.
+3. Several statements on one line (CUB's one-line asm) — the walker read one statement per line and silently dropped
+   everything after a leading `.reg`; the PTX is now split one statement per line before translation. (The register
+   pre-pass had the same over-reach: it registered `shfl.sync...` and `r0|p` as variable names.)
+No committed artifact changed with these fixes. Harness 78/78. Remaining: pool2d (`cvt.rn.f64.s32`/`rcp.rn.f64` — the
+target has no fp64), soft_max_f32_parallelize_cols (`%envreg`: a cooperative grid-wide sync), 11 printf formats.

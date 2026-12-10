@@ -24,6 +24,20 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m6":
+        r = random.Random(29); n = 65536; g = (n // 256, 1)
+        b2f = lambda u: struct.unpack("<f", struct.pack("<I", u & 0xffffffff))[0]
+        xs = [b2f(r.getrandbits(32)) if k % 2 else b2f((r.randrange(1, 254) << 23) | r.getrandbits(23) | (r.getrandbits(1) << 31))
+              for k in range(n)]
+        for k, u in enumerate((0, 0x80000000, 0x7f800000, 0xff800000, 0x7fc00000, 1, 0x007fffff, 0x00800000, 0x7f7fffff,
+                               0x7e800000, 0x7e7fffff, 0x3f800000, 0x40400000, 0x3eaaaaab)):
+            xs[k * 7] = b2f(u)
+        us = struct.pack(f"<{n}I", *[r.getrandbits(32) for _ in range(n)])
+        sel = struct.pack(f"<{n}i", *[r.choice([0, 1, -1, 5]) for _ in range(n)])
+        return [("k_mem", [("out", 8 * n), ("out", 64), ("in", us), ("i32", n - 77)], g, (256, 1), 0),
+                ("k_bits", [("out", 32 * n), ("in", struct.pack(f"<{n}f", *xs)), ("in", us), ("i32", n)], g, (256, 1), 0),
+                ("k_warp", [("out", 16 * n), ("in", struct.pack(f"<{n}f", *[r.uniform(-9, 9) for _ in range(n)])), ("in", sel),
+                            ("i32", n)], g, (256, 1), 0)]
     if SET == "m1h":
         import math
         hs = list(range(65536))

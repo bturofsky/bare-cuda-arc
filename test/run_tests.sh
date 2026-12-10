@@ -73,7 +73,9 @@ ret;
 }
 PTX
 ./translator/ptx2llvm.bin build/bad2.ptx bad2 > /dev/null 2> build/bad2.err; echo $?; }
-[ "$(mkbad 'shfl.sync.bfly.b32 %f1, %f2, 1, 31, 0x0000ffff;')" = 2 ] && grep -q "membermask" build/bad2.err && ok "partial-warp shuffle (membermask != full) -> exit 2, named" || bad "partial-warp shuffle not refused"
+# partial-mask shuffles / ballots are supported and verified bitwise (m6, VERIFIED section 31); a partial-mask vote.all
+# (no emulation: lanes outside the mask would vote) must still be refused, by name
+[ "$(mkbad 'vote.sync.all.pred %p1, %p2, 0x0000ffff;')" = 2 ] && grep -q "partial mask" build/bad2.err && ok "partial-mask vote.all -> exit 2, named" || bad "partial-mask vote.all not refused"
 [ "$(mkbad 'bar.sync 1;')" = 2 ] && grep -q "named barrier" build/bad2.err && ok "named barrier -> exit 2, named" || bad "named barrier not refused"
 [ "$(mkbad 'mov.u32 %r1, %clock;')" = 2 ] && ok "unsupported special register %clock -> exit 2" || bad "%clock not refused"
 
@@ -347,6 +349,23 @@ a = json.load(open("evidence/m1h_ab_rtx8000_20261210.json"))
 assert a["cases"]["k_f2h"][0]["bytes"] == 2 * 453966 and a["cases"]["k_h2f"][0]["bytes"] == 4 * 65536
 ir = subprocess.run(["translator/ptx2llvm.bin", "fixtures/m1/m1_kernels.ptx", "k_cvt"], capture_output=True, text=True).stdout
 assert "@bca_f32_to_f16" in ir and "@bca_f16_to_f32" in ir and "to half" not in ir.split("define spir_kernel")[1]
+PY
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh m6 k_mem k_bits k_warp >/dev/null 2>&1 && ok "m6 fixtures (volatile/relaxed ld/st, red.global/red.shared/atom.shared add, scalar __shared__, exit, nanosleep, rcp.rn, brev, lanemasks, partial-mask ballot/shfl/warp sync, CUB one-line d|p shuffle) translate" || bad "m6 fixture build"
+python3 - <<'PY' && ok "m6: 4/4 outputs bitwise vs RTX 8000 (incl. rcp.rn over every exponent + 0/inf/NaN/denormals); red: a 1-hash change fails" || bad "m6 evidence"
+import hashlib, json, os, subprocess, sys, tempfile
+m = json.load(open("hw/m6/MANIFEST.json"))
+assert len(m["files"]) == 3 and all(hashlib.sha256(open("hw/m6/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+A, B = "evidence/m6_ab_rtx8000_20261210.json", "evidence/m6_ab_intel_cpu_runtime_20261210.json"
+env = dict(os.environ, BCA_FIXTURE_SET="m6")
+r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", A, B], capture_output=True, text=True, env=env)
+assert r.returncode == 0 and sum(l.startswith("  BITWISE") for l in r.stdout.splitlines()) == 4, r.stdout
+b = json.load(open(B)); b["cases"]["k_warp"][0]["sha256"] = "0" * 64
+with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as t: json.dump(b, t)
+assert subprocess.run([sys.executable, "tools/m1_ab.py", "compare", A, t.name], capture_output=True, text=True, env=env).returncode != 0
+os.unlink(t.name)
+ptx = open("fixtures/m6/m6_kernels.ptx").read()
+for needle in ("red.global.add.u32", "red.shared.add.u32", "st.relaxed.gpu.u32", "rcp.rn.f32", "brev.b32", "%lanemask_ge", "r0|p", "nanosleep.u32"):
+    assert needle in ptx, needle
 PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"

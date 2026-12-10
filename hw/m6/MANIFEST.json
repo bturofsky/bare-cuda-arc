@@ -1,0 +1,20 @@
+{
+ "target": "iris-xe",
+ "spirv_max": "1.5",
+ "source": "fixtures/m6/m6_kernels.ptx",
+ "ptx_sha256": "c3b8a48cdbbc78f84cc61cede322271ad6b285843b9a9968f14409441a422139",
+ "files": {
+  "k_bits.spv": {
+   "bytes": 5440,
+   "sha256": "bd982e1b9237c647206349e180f4000876c063a041f1047f4cf2df2d40e18bf7"
+  },
+  "k_mem.spv": {
+   "bytes": 4268,
+   "sha256": "1ba760721214867cac3defa41f1cc3d1b769fc581a6fa90ee359ead677b6d510"
+  },
+  "k_warp.spv": {
+   "bytes": 3744,
+   "sha256": "d697e1465c9833c492c1fe6da74032fdb70434114e29c95b2fb65d757b0809fb"
+  }
+ }
+}
