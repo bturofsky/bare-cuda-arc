@@ -52,3 +52,18 @@ and AMDGPUEmitPrintf; Intel compute-runtime print_formatter.{h,cpp}, printf_hand
 (SPV_EXT_relaxed_printf_string_address_space, NonSemantic.DebugPrintf); LLVM PR #160245 (Sept 2025); SPIRV-LLVM-
 Translator issue #2583; Mesa MR 28789; CUDA Programming Guide "Formatted Output" (quoted copies; current page not
 opened — CLAIMED).
+
+## Reference findings (RTX 8000, CUDA 13.0, 2026-12-10) — the target is NVIDIA's formatter, not glibc's
+
+Corpus `cuda/pf_kernels.cu` -> `fixtures/pf/pf_kernels.ptx`; NVIDIA's own output captured by `tools/pf_ab.py run
+--backend cuda` (stdout of the process at the sync point): `evidence/pf_ref_rtx8000_20261210.txt`. Observed:
+* `%.*f` is NOT supported: printed literally as `%.*f`, consuming no argument; `%*d` works.
+* `printf("... %hd %hhd %hu %c%c%c\n", ...)` with 'C','U','D' prints `CUs`: nvcc packed six 4-byte slots correctly
+  ({-42, -1, 10240, 67} then {85, 68}), but the third `%c` printed 's' (115) — the first byte of that call's format
+  string. NVIDIA's host formatter mis-sizes this record (the hh/h length modifiers are the likely trigger) and reads
+  past the arguments into the format text that follows them in its own record. To be byte-exact we must reproduce
+  NVIDIA's record walk, so the quirks are characterised empirically (one variable per probe) before the host
+  formatter is written. Everything else matched glibc conventions: `inf/-inf/nan`, `-0.000000e+00`, `%g` of a float
+  subnormal widened to double (`9.99995e-41`), `%a` as `0x1.921fb6p+1` (trailing zeros trimmed), `%A` upper-case.
+* Multi-thread output (3 blocks x 4 threads) arrived block 0, 2, 1 — order across blocks is unspecified, so the
+  multi-thread comparison is a sorted line set.
