@@ -23,7 +23,7 @@ gcc -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libc
 echo 'void bca_cublaslt_placeholder(void) {}' > build/cublaslt_stub.c
 gcc -O2 -shared -fPIC -Wl,-soname,libcublasLt.so.12 -o hw/shim/lib/libcublasLt.so.12 build/cublaslt_stub.c
 make -s shim-win
-x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/cublas64_12.dll shim/libcublas_arc.c build/cublas_spv.c \
+x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -o hw/shim/win/cublas64_12.dll shim/libcublas_arc.c build/cublas_spv.c \
   -Lhw/shim/win -l:cudart64_12.dll -l:nvcuda.dll
 x86_64-w64-mingw32-gcc -O2 -shared -o hw/shim/win/cublasLt64_12.dll build/cublaslt_stub.c
 rm -f hw/shim/win/libnvcuda.a

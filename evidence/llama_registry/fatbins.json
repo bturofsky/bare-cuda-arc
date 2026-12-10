@@ -1,0 +1,1256 @@
+{
+ "binary": "/opt/linkbox-compute/runtime/f5c702d8820d36fb-a8cf84aac582e7c8/runtime/libggml-cuda.so.0.15.3",
+ "fatbins": [
+  {
+   "n": 0,
+   "offset": 0,
+   "bytes": 65032,
+   "sha256": "ca16ab7a00c59523cf6b0a663efa27ba18a30d0075954bb1f9519b3af3c4e421",
+   "ptx": "fb0.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.1.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 1,
+   "offset": 65032,
+   "bytes": 61480,
+   "sha256": "70da42a1f700acbea4d3aa4b2e7bdbee2bb1a0d6f6c837d4aed6e683109756fd",
+   "ptx": "fb1.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.2.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 2,
+   "offset": 126512,
+   "bytes": 111928,
+   "sha256": "af56a0b57efdf15e90d85ffc52f5b3461b77bda94a2cfff4d2f29914f06ac8f3",
+   "ptx": "fb2.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.3.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 3,
+   "offset": 238440,
+   "bytes": 59952,
+   "sha256": "e5fec5c76b42029e2618194d269d43846e55070aca3c7bc48ba5b3ec5491e8a8",
+   "ptx": "fb3.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.4.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 4,
+   "offset": 298392,
+   "bytes": 64872,
+   "sha256": "58872d648e132fa037ff3bc70419aa64d75aa1a8d77f36784a80b6cec813a122",
+   "ptx": "fb4.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.5.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 5,
+   "offset": 363264,
+   "bytes": 3180200,
+   "sha256": "8ea9cb16d1b9a6ea62f8387a95acfa39befe17f77346786737f3da05de1d0ef4",
+   "ptx": "fb5.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.6.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 6,
+   "offset": 3543464,
+   "bytes": 938016,
+   "sha256": "2d7b3a56111da3c686fd08405520e5aea821b683cfa771e7e0223955bdba3b27",
+   "ptx": "fb6.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.7.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 7,
+   "offset": 4481480,
+   "bytes": 62376,
+   "sha256": "02f9b6c633e35fa75f2534ed63702250748bfc764f91997ccbd468390b8346ae",
+   "ptx": "fb7.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.8.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 8,
+   "offset": 4543856,
+   "bytes": 77992,
+   "sha256": "b4fbe650a31986a4e90bf35d41961bf8b2082eb2f30616ab8850406907bdeaed",
+   "ptx": "fb8.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.9.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 9,
+   "offset": 4621848,
+   "bytes": 274136,
+   "sha256": "45e366842c3d04e44c91c299a305684b5ada230c89a68900e5079d5b4b60caa4",
+   "ptx": "fb9.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.10.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 10,
+   "offset": 4895984,
+   "bytes": 65072,
+   "sha256": "b4103164b6320401627ca7f293ec8aca31572d091a9cae65be0cf10cfeb3d1ea",
+   "ptx": "fb10.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.11.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 11,
+   "offset": 4961056,
+   "bytes": 80376,
+   "sha256": "4dfa03be8d5808e18812e3392079476534f33a5702e1ebad0b66f21786cfb4c7",
+   "ptx": "fb11.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.12.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 12,
+   "offset": 5041432,
+   "bytes": 82480,
+   "sha256": "6bbb687e3cf3a44a30cf9e12f4ddb8a87dadb2277a8f13ca5a60b0caf70c9489",
+   "ptx": "fb12.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.13.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 13,
+   "offset": 5123912,
+   "bytes": 99896,
+   "sha256": "811519161e4ca8a26971e822a862c96e428c670a381ad95649efa970be196dde",
+   "ptx": "fb13.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.14.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 14,
+   "offset": 5223808,
+   "bytes": 344848,
+   "sha256": "6f65b545d3dd58f7b7e04d051d1d539dce29690bd9a089bc3d8da6fa3d307054",
+   "ptx": "fb14.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.15.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 15,
+   "offset": 5568656,
+   "bytes": 66048,
+   "sha256": "e725be362b63150e8f1147d8ca2af3b98517649d8efc703948dff3bd1f9aa52f",
+   "ptx": "fb15.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.16.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 16,
+   "offset": 5634704,
+   "bytes": 487976,
+   "sha256": "9910a7bcb3afd8a1be060805b2c4987f664741d02542fc27aae8581750e35755",
+   "ptx": "fb16.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.17.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 17,
+   "offset": 6122680,
+   "bytes": 109352,
+   "sha256": "f8e10520cae498f7e38dc1401d96669e317b953e48bceb58a6eeac8d4ea995d9",
+   "ptx": "fb17.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.18.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 18,
+   "offset": 6232032,
+   "bytes": 117232,
+   "sha256": "3c89ab43ce8b3c0d18cca996dc253ed9f63adfbc9fce39b48d6a61e0e42882d1",
+   "ptx": "fb18.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.19.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 19,
+   "offset": 6349264,
+   "bytes": 75680,
+   "sha256": "0dc6fdc7b7e2d4bd5da2c7b82b6a610662c64faae0071e85859c9846a259df79",
+   "ptx": "fb19.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.20.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 20,
+   "offset": 6424944,
+   "bytes": 60752,
+   "sha256": "9ba5af0dc985e66af88b4ad2e526009020d305c0b2e4decf115f9650e652cd3b",
+   "ptx": "fb20.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.21.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 21,
+   "offset": 6485696,
+   "bytes": 57728,
+   "sha256": "611e49f9fbe4d8a95a1a56489e6d29b679133b6145cc3e4ec298a462bc23be00",
+   "ptx": "fb21.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.22.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 22,
+   "offset": 6543424,
+   "bytes": 615952,
+   "sha256": "4f4ae3ea743a65c1528c8d25594789411db2da010f9462cb7d8727a3b8491378",
+   "ptx": "fb22.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.23.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 23,
+   "offset": 7159376,
+   "bytes": 1182760,
+   "sha256": "d1602454ecc5f67a6e207f18b238530d4f2e84d8f9bacebdd73284fda39d2ba7",
+   "ptx": "fb23.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.24.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 24,
+   "offset": 8342136,
+   "bytes": 61768,
+   "sha256": "badf7caddee3289723c046687dd145b40b70c321d53ff3a8dd8c70d898f3b17a",
+   "ptx": "fb24.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.25.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 25,
+   "offset": 8403904,
+   "bytes": 88816,
+   "sha256": "4e8809f1c4a86649f3f5bbdfdea2c744246ef24611b0a00c69eefe680135039c",
+   "ptx": "fb25.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.26.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 26,
+   "offset": 8492720,
+   "bytes": 208656,
+   "sha256": "b406885055ca4bb6e32a78d9086e0a5cf8f59bea4b015f6fe13c89c45ed8bc4f",
+   "ptx": "fb26.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.27.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 27,
+   "offset": 8701376,
+   "bytes": 303856,
+   "sha256": "ec38106fce360c14d1263bdacffdc3d47b09747a5d2c5ca98b33844a24a9f941",
+   "ptx": "fb27.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.28.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 28,
+   "offset": 9005232,
+   "bytes": 64312,
+   "sha256": "019124dac70e0f6e62099e1a94197b8ddf31b0297d5a69246a91aa5d817905fe",
+   "ptx": "fb28.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.29.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 29,
+   "offset": 9069544,
+   "bytes": 98488,
+   "sha256": "537a98fba4dbddd435a61f5db9dfc468ca90ff059dd3f64e3300df430ee70afa",
+   "ptx": "fb29.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.30.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 30,
+   "offset": 9168032,
+   "bytes": 151336,
+   "sha256": "66b9157af272ec45291e7f95802d1116b1ce5e375e88066aaa1d03e8fd4380e9",
+   "ptx": "fb30.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.31.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 31,
+   "offset": 9319368,
+   "bytes": 159104,
+   "sha256": "2e780dde43d984ec4b423a412e284ae5d1205a77f601ff4d9342381837defa53",
+   "ptx": "fb31.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.32.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 32,
+   "offset": 9478472,
+   "bytes": 57728,
+   "sha256": "611e49f9fbe4d8a95a1a56489e6d29b679133b6145cc3e4ec298a462bc23be00",
+   "ptx": "fb32.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.22.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 33,
+   "offset": 9536200,
+   "bytes": 142576,
+   "sha256": "a166607e68edea47d302fd51dafb0b41467ab292f15f3c727b2c2690684a5798",
+   "ptx": "fb33.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.34.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 34,
+   "offset": 9678776,
+   "bytes": 3438040,
+   "sha256": "f2486c7266166073ba11f4a268027486013a86a75d30b5647eb08574e1d711ed",
+   "ptx": "fb34.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.35.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 35,
+   "offset": 13116816,
+   "bytes": 5408016,
+   "sha256": "abaf46022974d73241dc4add343ffb75817117ad5c999567c26639123e49732a",
+   "ptx": "fb35.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.36.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 36,
+   "offset": 18524832,
+   "bytes": 6123216,
+   "sha256": "f30a6447bf6efbfd945d8a1b56ebb606e62fa1319f5ab5e437ad68052d203d4a",
+   "ptx": "fb36.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.37.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 37,
+   "offset": 24648048,
+   "bytes": 201520,
+   "sha256": "6da959fdf919b4c9cd9222a7d6798eb4a26861a01f554d7bfb196bd86d73c047",
+   "ptx": "fb37.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.38.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 38,
+   "offset": 24849568,
+   "bytes": 61176,
+   "sha256": "0b3994f87481da9fb3c8fb238f609b4425319c3d6dcb2ef55100746bb57a4a21",
+   "ptx": "fb38.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.39.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 39,
+   "offset": 24910744,
+   "bytes": 60344,
+   "sha256": "afae5e802f1e1a5209dd8909e045ab87317012cdeec9225c1894c38b7e03d7a8",
+   "ptx": "fb39.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.40.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 40,
+   "offset": 24971088,
+   "bytes": 64344,
+   "sha256": "36b98cde4a758e7038ce4e9c0107296642ccbcb1c7c0d8b6ca8b5f445d5127ec",
+   "ptx": "fb40.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.41.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 41,
+   "offset": 25035432,
+   "bytes": 67376,
+   "sha256": "c722c5114df281c1fb8420cc25a7687d677946ddd226e2fe7e2dd6b57fbdaabd",
+   "ptx": "fb41.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.42.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 42,
+   "offset": 25102808,
+   "bytes": 62200,
+   "sha256": "7ec2f3b0379ec7b480315a62708ab324c43bd66ee8acf34402d21f76578ca1f8",
+   "ptx": "fb42.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.43.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 43,
+   "offset": 25165008,
+   "bytes": 66944,
+   "sha256": "d69e1ec7a6d51aff1aa6f708f6efeacac0c92cdea371941c3512e9444706956e",
+   "ptx": "fb43.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.44.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 44,
+   "offset": 25231952,
+   "bytes": 93480,
+   "sha256": "f9c4e8f9da73bdfd7dfbcdd4fcdf75e17d59f5040e9fc29c61fa423a279a023a",
+   "ptx": "fb44.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.45.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 45,
+   "offset": 25325432,
+   "bytes": 69656,
+   "sha256": "9de2b94f6a202572e411205402f07fca1abc2739ec940efc8f286812628ddaae",
+   "ptx": "fb45.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.46.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 46,
+   "offset": 25395088,
+   "bytes": 285688,
+   "sha256": "9dc6b28b5cfaae8e9fd2588d0fd78199fa7ae1e74fd8ade89c634dd9a4887b63",
+   "ptx": "fb46.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.47.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 47,
+   "offset": 25680776,
+   "bytes": 64136,
+   "sha256": "d46f527ee0a98d0034319ab91effe19ce722acdc53c4413b6903cec67443ae61",
+   "ptx": "fb47.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.48.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 48,
+   "offset": 25744912,
+   "bytes": 253512,
+   "sha256": "d25e29b18bcdd2e0099a6483d351ab7ecdc3edfa4a3d1bc3fe55d7140f93edc6",
+   "ptx": "fb48.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.49.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 49,
+   "offset": 25998424,
+   "bytes": 57728,
+   "sha256": "611e49f9fbe4d8a95a1a56489e6d29b679133b6145cc3e4ec298a462bc23be00",
+   "ptx": "fb49.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.22.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 50,
+   "offset": 26056152,
+   "bytes": 66192,
+   "sha256": "0a9f7fccab67c027a149868f013b47a09363f1aac7b6d7eebd1235a31c146aa5",
+   "ptx": "fb50.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.51.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 51,
+   "offset": 26122344,
+   "bytes": 60960,
+   "sha256": "648daa6cababb1bfb3e53f052e7be9ec5b112f00ac8179539174534b16898fe8",
+   "ptx": "fb51.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.52.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 52,
+   "offset": 26183304,
+   "bytes": 254888,
+   "sha256": "3177c6bceaf4e809caa7ed6c89853640259746433e5fd5bc8eb688ddb45abecc",
+   "ptx": "fb52.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.53.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 53,
+   "offset": 26438192,
+   "bytes": 630768,
+   "sha256": "c8f283aa19ee599689653667fc9a3642d8a725343f1ad1eea9574dbcf15752dc",
+   "ptx": "fb53.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.54.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 54,
+   "offset": 27068960,
+   "bytes": 391088,
+   "sha256": "e01765979ab95b155961d599a4ef0fbd16c75224962814fbef1cd0cea15a23c4",
+   "ptx": "fb54.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.55.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 55,
+   "offset": 27460048,
+   "bytes": 373160,
+   "sha256": "a8210c230b5b11ed3557930ff170f204303e877a4d0f31e15711eb08d55ce42d",
+   "ptx": "fb55.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.56.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 56,
+   "offset": 27833208,
+   "bytes": 151504,
+   "sha256": "7dc934849e6a06350fdec9a591704897bda9c21eeb595f036e19a857ebf698eb",
+   "ptx": "fb56.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.57.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 57,
+   "offset": 27984712,
+   "bytes": 63968,
+   "sha256": "6b89a89562ff6d9263569fdeb28f99761cbeb47a249c0cd8ecaa68d4d2b89c51",
+   "ptx": "fb57.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.58.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 58,
+   "offset": 28048680,
+   "bytes": 65112,
+   "sha256": "cc17375e290911fed748889aad754743c2c012a96fb0a2e91cc873777176a0c7",
+   "ptx": "fb58.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.59.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 59,
+   "offset": 28113792,
+   "bytes": 490704,
+   "sha256": "547ba8a0dbf4f43ec9687e2674d1bb28033affec08ee943ede45a3f75313d60c",
+   "ptx": "fb59.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.60.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 60,
+   "offset": 28604496,
+   "bytes": 133840,
+   "sha256": "f6b8bbd607030932c98059fc164ff62719e060840cdc9f94fe70334c21ee2ab6",
+   "ptx": "fb60.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.61.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 61,
+   "offset": 28738336,
+   "bytes": 61032,
+   "sha256": "add997d872911489ffda8225e101334c983d862a5ecda358522825434eda181b",
+   "ptx": "fb61.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.62.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 62,
+   "offset": 28799368,
+   "bytes": 300640,
+   "sha256": "50c6f238a618ceedaf18c841d21e8f7842eb37c61218f627bcf694264c78bdd6",
+   "ptx": "fb62.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.63.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 63,
+   "offset": 29100008,
+   "bytes": 101808,
+   "sha256": "c396d522447241452125493b994f1017a732884ccb40bc4dacc8ac46a388b497",
+   "ptx": "fb63.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.64.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 64,
+   "offset": 29201816,
+   "bytes": 163184,
+   "sha256": "aaf57b800d4d6dded261af8c618dbd5c08262b1c4b0c35e999c0b9f33a9e6f46",
+   "ptx": "fb64.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.65.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 65,
+   "offset": 29365000,
+   "bytes": 1878024,
+   "sha256": "796dae3c6e0d6cf99bd8cd5a6014affa995ed5a6a263b5118d63a93867f253a9",
+   "ptx": "fb65.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.66.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 66,
+   "offset": 31243024,
+   "bytes": 3403816,
+   "sha256": "f1d9f92d30f2f613a0ebc7cd9ca1c51a82b5a2ac56aa47b071950269d7dc672f",
+   "ptx": "fb66.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.67.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 67,
+   "offset": 34646840,
+   "bytes": 1300032,
+   "sha256": "40c098ead049f013b6ed6396aaeec03803f76bac445cda8aa3724e5dfdd6c75e",
+   "ptx": "fb67.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.68.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 68,
+   "offset": 35946872,
+   "bytes": 5550720,
+   "sha256": "7d41a7548ebb683d8dc10105d2f3560135f395f11edbb50658188b310f361916",
+   "ptx": "fb68.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.69.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 69,
+   "offset": 41497592,
+   "bytes": 370824,
+   "sha256": "aa7fd4a17ba61681bf7568da2d8be00c446a4266f2583e1c6e05152cfbf22ca0",
+   "ptx": "fb69.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.70.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 70,
+   "offset": 41868416,
+   "bytes": 1238488,
+   "sha256": "f5d6450c5c818da67c73805475c65d8e0c2188015a79a7a278f608a0b69e78bf",
+   "ptx": "fb70.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.71.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 71,
+   "offset": 43106904,
+   "bytes": 3064776,
+   "sha256": "8cb218ef45d838e4f8370fca6ec456079fcb3aee88ce9941187c553572eb3d7e",
+   "ptx": "fb71.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.72.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 72,
+   "offset": 46171680,
+   "bytes": 1649080,
+   "sha256": "715c70f65a727f2a1ae917901a5d6aae218e0b9892b8688af3816d696cdff83b",
+   "ptx": "fb72.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.73.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 73,
+   "offset": 47820760,
+   "bytes": 1386112,
+   "sha256": "ebe4a259ba6f9f4d97da958df5e9781401212c6762a1470ddd10cbd6704f5e69",
+   "ptx": "fb73.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.74.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 74,
+   "offset": 49206872,
+   "bytes": 1587368,
+   "sha256": "fe0098aebb4af5e5a6f7b3d10463c0d1f7500966f582322626bed9794adae594",
+   "ptx": "fb74.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.75.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 75,
+   "offset": 50794240,
+   "bytes": 1652560,
+   "sha256": "4ea32fd5fa662f0a0459e93b1bad82f0cf245f66d4f109c37da8054feb4d445b",
+   "ptx": "fb75.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.76.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 76,
+   "offset": 52446800,
+   "bytes": 1751792,
+   "sha256": "76159e4c58a0513c9193ba3faf65f8bfb6c1d36b758ef7fcbff303784c72ae3d",
+   "ptx": "fb76.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.77.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 77,
+   "offset": 54198592,
+   "bytes": 523848,
+   "sha256": "1b080535afae1c03469a6f0420879a745329210936e98cda8084b16ce7945412",
+   "ptx": "fb77.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.78.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 78,
+   "offset": 54722440,
+   "bytes": 533184,
+   "sha256": "a6aa78baec69009431127ce966533e8894831df847ce1ab8af13c7a1f26c4c52",
+   "ptx": "fb78.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.79.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 79,
+   "offset": 55255624,
+   "bytes": 1924704,
+   "sha256": "5015e47069d5bee41908f7a60f2b48f0ee52d18cfc8737a008ee5525d075e161",
+   "ptx": "fb79.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.80.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 80,
+   "offset": 57180328,
+   "bytes": 1617600,
+   "sha256": "c1f86c19922e11d7d0171b8b3e88c4672e64b9db5a9f14f493d3a1c00f53599a",
+   "ptx": "fb80.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.81.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 81,
+   "offset": 58797928,
+   "bytes": 2298792,
+   "sha256": "612761070e2b5b03c638ebf97635c84cad0d383e6118600c68a69864d12587eb",
+   "ptx": "fb81.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.82.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 82,
+   "offset": 61096720,
+   "bytes": 312048,
+   "sha256": "bcab998fd923797b0da0178f9c638dc7afc48604e1647fb766eaf82fe87f824c",
+   "ptx": "fb82.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.83.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 83,
+   "offset": 61408768,
+   "bytes": 492304,
+   "sha256": "e7c1a666c938ceeee428b80c3a7b51127b71ed1db081c6aa9a8bb5a88d4b52f2",
+   "ptx": "fb83.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.84.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 84,
+   "offset": 61901072,
+   "bytes": 135384,
+   "sha256": "a46acc336cf25705b45448037ef4c071d4e749c63c7e1d18baa1221b6768b7ee",
+   "ptx": "fb84.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.85.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 85,
+   "offset": 62036456,
+   "bytes": 1986952,
+   "sha256": "1b130d56305bc6696edbeb315f2927dd1c6787a249faf0629061906e5bb9fa76",
+   "ptx": "fb85.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.86.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 86,
+   "offset": 64023408,
+   "bytes": 2031088,
+   "sha256": "fbe8ce8dc66e2580e29ad0168591521f6938bacc94989bfd61600774a860ea2a",
+   "ptx": "fb86.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.87.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 87,
+   "offset": 66054496,
+   "bytes": 2149152,
+   "sha256": "c3ff6ede55a40f3f563b397f915b2267cedfc798a4692320f1cc7cb5205881a5",
+   "ptx": "fb87.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.88.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 88,
+   "offset": 68203648,
+   "bytes": 307296,
+   "sha256": "30df5fad164a284f107b87db13412acf4a9ec70fcfa048147c9df8f75b15221f",
+   "ptx": "fb88.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.89.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 89,
+   "offset": 68510944,
+   "bytes": 136616,
+   "sha256": "db5996b7ca8b8a4ea3ae3314f484cee3d6df015bc03c0d5f43cadac833d26afd",
+   "ptx": "fb89.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.90.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 90,
+   "offset": 68647560,
+   "bytes": 1768840,
+   "sha256": "538646ad5be3766b68ae50bc46caf06650bf66eb5a2426d71b9366bae34dd748",
+   "ptx": "fb90.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.91.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 91,
+   "offset": 70416400,
+   "bytes": 2135752,
+   "sha256": "484cea05e7558b6d48faa7df895954076e5658c96cad35346bd483800f97dea8",
+   "ptx": "fb91.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.92.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 92,
+   "offset": 72552152,
+   "bytes": 2383064,
+   "sha256": "d11d65ebe23010905613bcc4a4796a7f62d98515b7095f8a7509faf3fee02093",
+   "ptx": "fb92.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.93.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 93,
+   "offset": 74935216,
+   "bytes": 281024,
+   "sha256": "0e5bbb9ce0bceb07576643f565f5d5ec6b0f0e3fe1938eaa47b6c1c03fe34bed",
+   "ptx": "fb93.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.94.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 94,
+   "offset": 75216240,
+   "bytes": 1710232,
+   "sha256": "fb90ca7edc325a2b40d71943e4a1333b28ba088b8ff1c5701698c828824309fa",
+   "ptx": "fb94.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.95.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 95,
+   "offset": 76926472,
+   "bytes": 1898856,
+   "sha256": "29a90ebd00514a432f978b2419a9e3152bfa7af73a3dcdc50d0c00248d0b6a7c",
+   "ptx": "fb95.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.96.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 96,
+   "offset": 78825328,
+   "bytes": 2499728,
+   "sha256": "187ab4217aa2ee3d95d7fa012b1728561f0d1fb0765cb3a8fc96e711c76e04dd",
+   "ptx": "fb96.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.97.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 97,
+   "offset": 81325056,
+   "bytes": 309872,
+   "sha256": "81a69d4fe5c33910b2b11c957a6f957979500b88b4f5dacb21b2e013d0b577b9",
+   "ptx": "fb97.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.98.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 98,
+   "offset": 81634928,
+   "bytes": 3621816,
+   "sha256": "05de37d26a870e29b744d972d1fd7b59818fc7d522d68aca40559b7ef7f8f675",
+   "ptx": "fb98.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.99.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 99,
+   "offset": 85256744,
+   "bytes": 4245960,
+   "sha256": "dd56ad3ff6012e1fab2431d76b7e8067f275642f3de82cf8d440206c44214311",
+   "ptx": "fb99.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.100.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 100,
+   "offset": 89502704,
+   "bytes": 4191272,
+   "sha256": "8a60cf55d8b16258e8d5326e00ddf56474d1f7a1014c5e0952e6726d37256575",
+   "ptx": "fb100.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.101.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 101,
+   "offset": 93693976,
+   "bytes": 3492872,
+   "sha256": "773d7fd225f65e50d240a55f083810d5be70f7a742c9811d71b6520f08e0deec",
+   "ptx": "fb101.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.102.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 102,
+   "offset": 97186848,
+   "bytes": 3692040,
+   "sha256": "f1a6218fcf4a19611cfeb171f07fa23e543611d3b9bee21af001e0a4499e93b7",
+   "ptx": "fb102.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.103.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 103,
+   "offset": 100878888,
+   "bytes": 3583936,
+   "sha256": "81610ca8218c697401a4548b12b00d5a8faf9fb2cbdc47da0f761174d983b471",
+   "ptx": "fb103.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.104.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 104,
+   "offset": 104462824,
+   "bytes": 3414632,
+   "sha256": "b98a014412c58fa545efca92892ad1103e4432048a12c7c71b8547bd3742385d",
+   "ptx": "fb104.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.105.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 105,
+   "offset": 107877456,
+   "bytes": 3418776,
+   "sha256": "e1d7876086aefc00d822f0202f6e2759d1f9e504412477f2645d6b2340316736",
+   "ptx": "fb105.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.106.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 106,
+   "offset": 111296232,
+   "bytes": 3546592,
+   "sha256": "4fd950ed71e9a00fba97ad095410c970dd8ca3d892509d31924092897282dfa1",
+   "ptx": "fb106.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.107.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 107,
+   "offset": 114842824,
+   "bytes": 4381616,
+   "sha256": "457f8e9f8004bc3c8db28eff6802512d51ee45091c5baa525681b18382d38343",
+   "ptx": "fb107.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.108.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 108,
+   "offset": 119224440,
+   "bytes": 3438104,
+   "sha256": "5393cee1ab86081af3836a85a7241128cd67d031d51ce7e1ee63583ef67d9fe4",
+   "ptx": "fb108.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.109.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 109,
+   "offset": 122662544,
+   "bytes": 4976368,
+   "sha256": "b0f73b8920ae27839af4ebb45c7ebabe0ae03bd68adecc5b9646755f97637a60",
+   "ptx": "fb109.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.110.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 110,
+   "offset": 127638912,
+   "bytes": 4271032,
+   "sha256": "2fc62f50ff69991bc4cbbca184dd357d562b614f306aae8831699dcbcb2b0cf2",
+   "ptx": "fb110.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.111.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 111,
+   "offset": 131909944,
+   "bytes": 3581712,
+   "sha256": "2f37e1d8b4fa45b23f4572d9448b8f5b9f66b271fabe0460313cf25e21409be5",
+   "ptx": "fb111.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.112.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 112,
+   "offset": 135491656,
+   "bytes": 3598728,
+   "sha256": "7b476bf575c038344abf28401915b575e16b1176ee747f6bf2dd0a177c7ffc53",
+   "ptx": "fb112.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.113.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 113,
+   "offset": 139090384,
+   "bytes": 3611912,
+   "sha256": "a461c5b7e23a16291245dadbe52e0b45d8907d8ffb80ca938c8a53e714aaf31c",
+   "ptx": "fb113.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.114.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 114,
+   "offset": 142702296,
+   "bytes": 3938952,
+   "sha256": "9e0aa9a1160e47a263384d122b8f8daa7c9a58b445f00b3212bd3a7d8a6847db",
+   "ptx": "fb114.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.115.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 115,
+   "offset": 146641248,
+   "bytes": 3992240,
+   "sha256": "b4762a1ca7b719a5caab39b1f74f5f111d73ef3932df630d2105b5c46630d318",
+   "ptx": "fb115.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.116.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 116,
+   "offset": 150633488,
+   "bytes": 3788832,
+   "sha256": "cbbb825725fb3ba01603a343fc47c8bda19c275c369636322c03847100786d97",
+   "ptx": "fb116.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.117.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 117,
+   "offset": 154422320,
+   "bytes": 4199496,
+   "sha256": "26872a2ce7786018d74b6d4aed0f4fe4a7284f6a279254f78809c94c654cc229",
+   "ptx": "fb117.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.118.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 118,
+   "offset": 158621816,
+   "bytes": 3130568,
+   "sha256": "fc936f6fb68f91cbb3e5f58aefa503ac7a8079b8a3e004badd405ac3e8539341",
+   "ptx": "fb118.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.119.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 119,
+   "offset": 161752384,
+   "bytes": 947200,
+   "sha256": "3ce71bae11e3028d79922611d49f5a7e3270e40855b398a95055c4a168ad54c9",
+   "ptx": "fb119.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.120.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 120,
+   "offset": 162699584,
+   "bytes": 1513264,
+   "sha256": "a9f60f6c32a66778231ee679c3e9a60a1d321c2a2dfc58e80453a9ccca7b4a6d",
+   "ptx": "fb120.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.121.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 121,
+   "offset": 164212848,
+   "bytes": 1521720,
+   "sha256": "c27f2b88114ffd32013878332bf7324e7d593851abc6b0d1568911ccda72d717",
+   "ptx": "fb121.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.122.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 122,
+   "offset": 165734568,
+   "bytes": 1539136,
+   "sha256": "22d224e4e99c5cba7700af6dc24e20db073b0648e712581b0b028006a5148969",
+   "ptx": "fb122.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.123.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 123,
+   "offset": 167273704,
+   "bytes": 1586992,
+   "sha256": "7b1a8d3c8a2a5f85ead659cc4cd1cfd5d55017c8f51c718b516bc51ac4404f58",
+   "ptx": "fb123.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.124.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 124,
+   "offset": 168860696,
+   "bytes": 1604224,
+   "sha256": "4c086f7cbc4565f013f9a2156655d22e1db3ccbd8954b05d484a446e3e9ee3ed",
+   "ptx": "fb124.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.125.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 125,
+   "offset": 170464920,
+   "bytes": 1604232,
+   "sha256": "bfefde297c15c3d591876b88845540c394ff913d958cb58890d422b261e0ca63",
+   "ptx": "fb125.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.126.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 126,
+   "offset": 172069152,
+   "bytes": 1629208,
+   "sha256": "86673e29ece079c621ebbb64ac825a0bb2cde6ba5b1ebd4aa7f7513563f836c8",
+   "ptx": "fb126.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.127.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 127,
+   "offset": 173698360,
+   "bytes": 1020056,
+   "sha256": "b33ff9844e0c1973671c93d329bbbf841883dd8eecaad7179cfcb5646e27075e",
+   "ptx": "fb127.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.128.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 128,
+   "offset": 174718416,
+   "bytes": 1082976,
+   "sha256": "42c04bf303915b9ceba6ba9b6ac5db9d5493844a30306d43086704814c9a803c",
+   "ptx": "fb128.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.129.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 129,
+   "offset": 175801392,
+   "bytes": 1146232,
+   "sha256": "f9b4d8ce52289077c4195089a968edb54b4680cb7f26f5cf7d5af7c404510ba9",
+   "ptx": "fb129.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.130.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 130,
+   "offset": 176947624,
+   "bytes": 1216928,
+   "sha256": "957a97ccfbb513e5f09f20acab132d3b75c81a26acfc2903ba15164f3afa4841",
+   "ptx": "fb130.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.131.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 131,
+   "offset": 178164552,
+   "bytes": 1266688,
+   "sha256": "5c25510729fc560cf8b4b3617dbe87043bffd9d2e90e14997577b7e110135609",
+   "ptx": "fb131.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.132.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 132,
+   "offset": 179431240,
+   "bytes": 1338000,
+   "sha256": "b5b6764e1123f4ed1db18e9ea6e9c09862473af56ccf92b8a80e1c63ab008e23",
+   "ptx": "fb132.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.133.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 133,
+   "offset": 180769240,
+   "bytes": 1398136,
+   "sha256": "96e4e8bc31e109282c9a6f371d127e19ca20f60a4de65cfb5076e8297697ee61",
+   "ptx": "fb133.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.134.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 134,
+   "offset": 182167376,
+   "bytes": 1488272,
+   "sha256": "c20a41a992339b3d5773ff35945b636e678c6ad3239115d96c04d6494ed95188",
+   "ptx": "fb134.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.135.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 135,
+   "offset": 183655648,
+   "bytes": 1027080,
+   "sha256": "bc17cb7abca2ea7dbe496f9b09ed9925844fc99a7782fc3e6158873847ec76c9",
+   "ptx": "fb135.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.136.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 136,
+   "offset": 184682728,
+   "bytes": 1498872,
+   "sha256": "0f8f2b02054962244ad36008d2b9649df6c615e34d072db8a37859f868f93f22",
+   "ptx": "fb136.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.137.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 137,
+   "offset": 186181600,
+   "bytes": 1289128,
+   "sha256": "62dcf33e311fc6dfb9e7eed8814f2da80d477599e85a44d76aaa9fec626817cd",
+   "ptx": "fb137.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.138.sm_75.ptx (size-matched)"
+  },
+  {
+   "n": 138,
+   "offset": 187470728,
+   "bytes": 1059624,
+   "sha256": "7c7a738dd6cfb8a7162e9fd7dfd0b917ade266d1bcd530ad6e5d766190d346ac",
+   "ptx": "fb138.ptx",
+   "arch": 75,
+   "source": "cuobjdump libggml-cuda.so.0.15.139.sm_75.ptx (size-matched)"
+  }
+ ]
+}

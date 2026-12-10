@@ -5,9 +5,11 @@
  * state. Scope = what llama.cpp's ggml-cuda imports (measured: 60 runtime symbols), with every refusal explicit:
  *   - registration: __cudaRegisterFatBinary/Function/Var + push/pop call configuration (the code nvcc generates for
  *     <<<...>>>); a module loads lazily at its first launch, through the AOT SPIR-V registry ($CUDA_ARC_REGISTRY).
- *   - memory: device = libcuda_arc SVM; pinned host = page-aligned host memory; async copies from pageable host memory
+ *   - memory: device = libcuda_arc device memory (OpenCL SVM / Level Zero USM); pinned host = Level Zero host USM
+ *     (bca_host_alloc) or, on OpenCL, page-aligned host memory; async copies from pageable host memory
  *     complete before returning (CUDA's own rule for pageable memory), pinned / device ones are queued.
- *   - streams: one in-order OpenCL queue each; events = markers; stream-wait-event = barrier on the event.
+ *   - streams: one in-order queue each (OpenCL queue / Level Zero immediate command list); events = markers;
+ *     stream-wait-event = barrier on the event.
  *   - REFUSED, by name: managed memory, mapped host memory, cooperative launches (no grid-wide sync), stream capture
  *     and graphs (llama.cpp disables graphs below compute capability 8.0, and we report 7.5), 3-D peer copies.
  * Struct layouts (cudaDeviceProp 1032 B, cudaLaunchConfig_t 56 B, cudaFuncAttributes 144 B) and enum values were
@@ -71,6 +73,8 @@ int cuEventDestroy_v2(cudaEvent_t);
 int cuEventRecord(cudaEvent_t, cudaStream_t);
 int cuEventSynchronize(cudaEvent_t);
 int bca_is_device_ptr(const void *);
+int bca_host_alloc(void **, size_t);                                            /* pinned host memory owned by the backend */
+void bca_host_free(void *);
 
 static _Thread_local cudaError_t last_error = cudaSuccess;
 static cudaError_t ret(cudaError_t e) { if (e != cudaSuccess) last_error = e; return e; }
@@ -187,7 +191,7 @@ EXPORT cudaError_t cudaLaunchCooperativeKernel(const void *f, dim3 g, dim3 b, vo
 }
 
 /* ---- memory ------------------------------------------------------------------------------------------------- */
-static struct { void *p; size_t n; } *pinned; static int npinned, cpinned;
+static struct { void *p; size_t n; int drv; } *pinned; static int npinned, cpinned;   /* drv: from bca_host_alloc */
 static int is_pinned(const void *p) {
   uintptr_t a = (uintptr_t)p;
   for (int i = 0; i < npinned; i++) if (a >= (uintptr_t)pinned[i].p && a < (uintptr_t)pinned[i].p + pinned[i].n) return 1;
@@ -197,10 +201,13 @@ EXPORT cudaError_t cudaMalloc(void **p, size_t n) { INIT(); CUdeviceptr d = 0; C
 EXPORT cudaError_t cudaFree(void *p) { INIT(); CU(cuMemFree_v2((CUdeviceptr)(uintptr_t)p)); return cudaSuccess; }
 EXPORT cudaError_t cudaMallocHost(void **p, size_t n) {
   INIT();
-  void *m = host_alloc(n);
+  void *m = NULL;
+  int drv = bca_host_alloc(&m, n);                                              /* Level Zero: zeMemAllocHost */
+  if (drv < 0) return ret(cudaErrorMemoryAllocation);
+  if (!drv) m = host_alloc(n);                                                  /* OpenCL: page-aligned host memory */
   if (!m) return ret(cudaErrorMemoryAllocation);
   if (npinned == cpinned) { cpinned = cpinned ? 2 * cpinned : 64; pinned = realloc(pinned, sizeof *pinned * (size_t)cpinned); if (!pinned) abort(); }
-  pinned[npinned].p = m; pinned[npinned].n = n; npinned++;
+  pinned[npinned].p = m; pinned[npinned].n = n; pinned[npinned].drv = drv; npinned++;
   *p = m; return cudaSuccess;
 }
 EXPORT cudaError_t cudaHostAlloc(void **p, size_t n, unsigned flags) {
@@ -208,7 +215,8 @@ EXPORT cudaError_t cudaHostAlloc(void **p, size_t n, unsigned flags) {
   return cudaMallocHost(p, n);
 }
 EXPORT cudaError_t cudaFreeHost(void *p) {
-  for (int i = 0; i < npinned; i++) if (pinned[i].p == p) { pinned[i] = pinned[--npinned]; host_free(p); return cudaSuccess; }
+  for (int i = 0; i < npinned; i++)
+    if (pinned[i].p == p) { int drv = pinned[i].drv; pinned[i] = pinned[--npinned]; if (drv) bca_host_free(p); else host_free(p); return cudaSuccess; }
   return ret(cudaErrorInvalidValue);
 }
 EXPORT cudaError_t cudaHostRegister(void *p, size_t n, unsigned flags) { (void)p; (void)n; (void)flags; return cudaSuccess; }

@@ -3,31 +3,22 @@
  * libcublas.so.12 (version node libcublas.so.12) and cublas64_12.dll.
  *
  * Device code: shim/cublas_kernels.cl (OpenCL C, ours) -> clang -> SPIR-V, embedded at build time (build/cublas_spv.c),
- * run on the device/queues that libcuda_arc owns (bca_cl_* hooks). Matrices are column-major (cuBLAS conventions).
+ * loaded through libcuda_arc (bca_module_load_spirv) and launched with cuLaunchKernel on the caller's stream, so it runs
+ * on whichever backend the driver chose (OpenCL or Level Zero); no OpenCL call here. Matrices are column-major (cuBLAS conventions).
  * Supported, by measurement of llama.cpp's calls: GEMM with op N/T, element types f32 / f16 / bf16 for A, B, C,
  * compute 32F (incl. the FAST_* variants, computed in f32) and 16F (accumulator rounded to f16 each step, alpha/beta
  * given as f16); single, strided-batched and pointer-array batched; TRSM batched for side RIGHT / UPPER / N / non-unit
  * (f32). Host pointer mode only. Everything else is refused by name (CUBLAS_STATUS_NOT_SUPPORTED), never guessed.
  * First version: correct, not fast (one work-item per output element).
  */
-#define CL_TARGET_OPENCL_VERSION 300
-#include <CL/cl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef _WIN32
-#include <windows.h>
 #define EXPORT __declspec(dllexport)
-static void *lib_open(const char *n) { return (void *)LoadLibraryA(n); }
-static void *lib_sym(void *h, const char *n) { return (void *)GetProcAddress((HMODULE)h, n); }
-#define OPENCL_LIB "OpenCL.dll"
 #else
-#include <dlfcn.h>
 #define EXPORT __attribute__((visibility("default")))
-static void *lib_open(const char *n) { return dlopen(n, RTLD_NOW | RTLD_LOCAL); }
-static void *lib_sym(void *h, const char *n) { return dlsym(h, n); }
-#define OPENCL_LIB "libOpenCL.so.1"
 #endif
 
 typedef int cublasStatus_t;
@@ -36,40 +27,31 @@ enum { T_F32 = 0, T_F16 = 2, T_BF16 = 14 };
 enum { C_16F = 64, C_16F_PED = 65, C_32F = 68, C_32F_PED = 69, C_32F_F16 = 74, C_32F_BF16 = 75, C_32F_TF32 = 77 };
 
 /* libcuda_arc / libcudart_arc */
-void *bca_cl_context(void);
-void *bca_cl_device(void);
-void *bca_cl_queue(void *stream);
+typedef struct CUmod_st *CUmodule;
+typedef struct CUfunc_st *CUfunction;
+int bca_module_load_spirv(const void *spv, size_t n, const char *sigs, CUmodule *out);
+int cuModuleGetFunction(CUfunction *, CUmodule, const char *);
+int cuLaunchKernel(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **);
 int cudaGetDeviceCount(int *);
 
 extern const unsigned char cublas_spv[];
 extern const size_t cublas_spv_len;
 
-#define CL_FUNCS(X) X(clCreateProgramWithIL) X(clBuildProgram) X(clGetProgramBuildInfo) X(clCreateKernel) \
-  X(clSetKernelArg) X(clEnqueueNDRangeKernel)
-#define DECL_FN(f) static __typeof__(&f) p_##f;
-CL_FUNCS(DECL_FN)
+/* the kernels' launch ABI in registry v2 form (s<N> = N-byte scalar: int/float = s4, ulong/long = s8; matrix bases
+   travel as ulong values); `nontid`: plain OpenCL C, no hidden _ntid_x parameter */
+static const char SIGS[] =
+  "gemm=s4,s4,s4,s4,s4,s4,s4,s8,s4,s4,s8,s8,s4,s4,s8,s8,s4,s4,s8,s8,s8,s8,s4|nontid "
+  "trsm_runn=s4,s4,s4,s8,s4,s8,s4|nontid";
 
-static struct { int ready; cl_kernel gemm, trsm; } K;
+static struct { int ready; CUfunction gemm, trsm; } K;
 static cublasStatus_t init(void) {
   if (K.ready) return ST_OK;
   int nd = 0;
   if (cudaGetDeviceCount(&nd) || nd < 1) return ST_NOT_INIT;
-  void *h = lib_open(OPENCL_LIB);
-  if (!h) return ST_NOT_INIT;
-#define LOAD_FN(f) p_##f = (__typeof__(p_##f))lib_sym(h, #f); if (!p_##f) return ST_NOT_INIT;
-  CL_FUNCS(LOAD_FN)
-  cl_int err;
-  cl_device_id dev = bca_cl_device();
-  cl_program p = p_clCreateProgramWithIL(bca_cl_context(), cublas_spv, cublas_spv_len, &err);
-  if (err != CL_SUCCESS) return ST_NOT_INIT;
-  if (p_clBuildProgram(p, 1, &dev, "", NULL, NULL) != CL_SUCCESS) {
-    char log[2048] = "";
-    p_clGetProgramBuildInfo(p, dev, CL_PROGRAM_BUILD_LOG, sizeof log, log, NULL);
-    fprintf(stderr, "libcublas_arc: kernel build failed: %.400s\n", log);
-    return ST_NOT_INIT;
-  }
-  K.gemm = p_clCreateKernel(p, "gemm", &err); if (err != CL_SUCCESS) return ST_NOT_INIT;
-  K.trsm = p_clCreateKernel(p, "trsm_runn", &err); if (err != CL_SUCCESS) return ST_NOT_INIT;
+  CUmodule m = NULL;
+  int rc = bca_module_load_spirv(cublas_spv, cublas_spv_len, SIGS, &m);
+  if (rc) { fprintf(stderr, "libcublas_arc: kernel module load failed: CUresult %d\n", rc); return ST_NOT_INIT; }
+  if (cuModuleGetFunction(&K.gemm, m, "gemm") || cuModuleGetFunction(&K.trsm, m, "trsm_runn")) return ST_NOT_INIT;
   K.ready = 1;
   return ST_OK;
 }
@@ -110,7 +92,6 @@ static float h2f(uint16_t h) {                                                  
   float f; memcpy(&f, &u, 4); return f;
 }
 
-#define SET(i, v) do { if (p_clSetKernelArg(k, (i), sizeof(v), &(v)) != CL_SUCCESS) return ST_EXEC; } while (0)
 static cublasStatus_t gemm(cublasHandle_t h, int ta, int tb, int m, int n, int k_, float alpha, float beta,
                            const void *a, int aty, int lda, long long sa, const void *b, int bty, int ldb, long long sb,
                            void *c, int cty, int ldc, long long sc, const void *aptrs, const void *bptrs, const void *cptrs,
@@ -120,14 +101,12 @@ static cublasStatus_t gemm(cublasHandle_t h, int ta, int tb, int m, int n, int k
   if (m < 0 || n < 0 || k_ < 0 || batch < 0) return ST_INVALID;
   if (lda < (ta ? (k_ > 1 ? k_ : 1) : (m > 1 ? m : 1)) || ldb < (tb ? (n > 1 ? n : 1) : (k_ > 1 ? k_ : 1)) || ldc < (m > 1 ? m : 1)) return ST_INVALID;
   if (!m || !n || !batch) return ST_OK;
-  cl_kernel k = K.gemm;
-  cl_ulong A = (uintptr_t)a, B = (uintptr_t)b, C = (uintptr_t)c, AP = (uintptr_t)aptrs, BP = (uintptr_t)bptrs, CP = (uintptr_t)cptrs;
-  cl_long SA = sa, SB = sb, SC = sc;
-  SET(0, ta); SET(1, tb); SET(2, m); SET(3, n); SET(4, k_); SET(5, alpha); SET(6, beta);
-  SET(7, A); SET(8, aty); SET(9, lda); SET(10, SA); SET(11, B); SET(12, bty); SET(13, ldb); SET(14, SB);
-  SET(15, C); SET(16, cty); SET(17, ldc); SET(18, SC); SET(19, AP); SET(20, BP); SET(21, CP); SET(22, acc16);
-  size_t lsz[3] = {16, 16, 1}, gsz[3] = {((size_t)m + 15) / 16 * 16, ((size_t)n + 15) / 16 * 16, (size_t)batch};
-  return p_clEnqueueNDRangeKernel(bca_cl_queue(h->stream), k, 3, NULL, gsz, lsz, 0, NULL, NULL) == CL_SUCCESS ? ST_OK : ST_EXEC;
+  uint64_t A = (uintptr_t)a, B = (uintptr_t)b, C = (uintptr_t)c, AP = (uintptr_t)aptrs, BP = (uintptr_t)bptrs, CP = (uintptr_t)cptrs;
+  int64_t SA = sa, SB = sb, SC = sc;
+  void *args[23] = {&ta, &tb, &m, &n, &k_, &alpha, &beta, &A, &aty, &lda, &SA, &B, &bty, &ldb, &SB,
+                    &C, &cty, &ldc, &SC, &AP, &BP, &CP, &acc16};
+  return cuLaunchKernel(K.gemm, (unsigned)(m + 15) / 16, (unsigned)(n + 15) / 16, (unsigned)batch, 16, 16, 1, 0, h->stream,
+                        args, NULL) ? ST_EXEC : ST_OK;
 }
 
 static int ok_type(int t) { return t == T_F32 || t == T_F16 || t == T_BF16; }
@@ -200,9 +179,7 @@ EXPORT cublasStatus_t cublasStrsmBatched(cublasHandle_t h, int side, int uplo, i
   if (side != 1 || uplo != 1 || trans != 0 || diag != 0) return refuse("TRSM other than side RIGHT / UPPER / op N / non-unit");
   if (!alpha || !A || !B || m < 0 || n < 0 || batch < 0 || lda < (n > 1 ? n : 1) || ldb < (m > 1 ? m : 1)) return ST_INVALID;
   if (!m || !n || !batch) return ST_OK;
-  cl_kernel k = K.trsm;
-  float al = *alpha; cl_ulong AP = (uintptr_t)A, BP = (uintptr_t)B;
-  SET(0, m); SET(1, n); SET(2, al); SET(3, AP); SET(4, lda); SET(5, BP); SET(6, ldb);
-  size_t gsz[2] = {((size_t)m + 63) / 64 * 64, (size_t)batch}, lsz[2] = {64, 1};
-  return p_clEnqueueNDRangeKernel(bca_cl_queue(h->stream), k, 2, NULL, gsz, lsz, 0, NULL, NULL) == CL_SUCCESS ? ST_OK : ST_EXEC;
+  float al = *alpha; uint64_t AP = (uintptr_t)A, BP = (uintptr_t)B;
+  void *args[7] = {&m, &n, &al, &AP, &lda, &BP, &ldb};
+  return cuLaunchKernel(K.trsm, (unsigned)(m + 63) / 64, (unsigned)batch, 1, 64, 1, 1, 0, h->stream, args, NULL) ? ST_EXEC : ST_OK;
 }

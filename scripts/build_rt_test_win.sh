@@ -27,9 +27,10 @@ out, llvm, sm = sys.argv[1:4]
 fb = open("fixtures/rt/rt_test_fb1.fatbin", "rb").read()
 json.dump({"binary": "fixtures/rt/rt_test_fb1.fatbin", "fatbins": [{"n": 1, "sha256": hashlib.sha256(fb).hexdigest(),
           "bytes": len(fb), "ptx": "fb1.ptx"}]}, open(os.path.join(out, "fatbins.json"), "w"), indent=1)
-F.build(out, llvm, sm, os.getcwd())
+F.build(out, llvm, sm, os.getcwd(), os.environ.get("OCLOC") or None)   # OCLOC set -> precompiled Iris Xe binary too
 f = lambda p: {"bytes": os.path.getsize(p), "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest()}
-m = {p: f(os.path.join(out, p)) for p in ["fb1.spv", "registry.txt", "linux/rt_test_win", "win/rt_test_win.exe"]}
+m = {p: f(os.path.join(out, p)) for p in ["fb1.spv", "registry.txt", "linux/rt_test_win", "win/rt_test_win.exe"]
+     + (["fb1.tgllp.bin"] if os.path.exists(os.path.join(out, "fb1.tgllp.bin")) else [])}
 m["reference"] = "evidence/rt1/rt_test_rtx8000_20261210.txt (device-name line aside)"
 json.dump(m, open(os.path.join(out, "MANIFEST.json"), "w"), indent=1)
 print(json.dumps({k: v if isinstance(v, str) else v["sha256"][:16] for k, v in m.items()}))

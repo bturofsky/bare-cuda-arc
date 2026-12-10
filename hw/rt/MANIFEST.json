@@ -4,8 +4,8 @@
   "sha256": "a646397849820722a50652ee291f333a76ccc0633a9e8accdf31d6f1e08a5a8f"
  },
  "registry.txt": {
-  "bytes": 228,
-  "sha256": "998f9f319b7797f8d57841ba56fcd92275a11547459184ed8760fa88435493b2"
+  "bytes": 250,
+  "sha256": "526dd6e419cf3fe54307e9288c9c9fdc42586b99c8f01750981a8cfeb5021496"
  },
  "linux/rt_test_win": {
   "bytes": 34048,
@@ -13,7 +13,11 @@
  },
  "win/rt_test_win.exe": {
   "bytes": 290837,
-  "sha256": "8e31073266026da9015383c795ae9cae2199d4c6462cf240065af840b3b7ebdf"
+  "sha256": "7d279b03142e6c2e574bc4ee9471201793ab59c136ee8fc6ad162847453e1f7e"
+ },
+ "fb1.tgllp.bin": {
+  "bytes": 42472,
+  "sha256": "837e0d5ee963e0a0ce5fcc29ea017b8573229ff330557f6c08914ff8f9f5a0ff"
  },
  "reference": "evidence/rt1/rt_test_rtx8000_20261210.txt (device-name line aside)"
 }
