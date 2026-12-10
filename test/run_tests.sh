@@ -98,7 +98,7 @@ spirv-dis build/arc-a770/va.spv > build/va.spvasm 2>/dev/null
 grep -q "BuiltIn LocalInvocationId" build/va.spvasm && ok "tid.x lowers to the LocalInvocationId BuiltIn (position within the block)" || bad "LocalInvocationId BuiltIn missing"
 grep -q "BuiltIn WorkgroupId" build/va.spvasm && ok "ctaid.x lowers to the WorkgroupId BuiltIn" || bad "WorkgroupId BuiltIn missing"
 grep -q "OpTypePointer Input %v3ulong" build/va.spvasm && ! grep -q "OpTypePointer Input %v3uint" build/va.spvasm && ok "work-item BuiltIns are 64-bit (size_t under Physical64)" || bad "32-bit work-item BuiltIn under Physical64 (crashes Intel's compiler)"
-! grep -qE "get_global_id|InvocationId|WorkgroupId" build/va.spvasm && ok "no global id on the tid.x path (would double-count the block offset)" || bad "global id present: blockIdx*blockDim + global id double-counts"
+! grep -qE "get_global_id|GlobalInvocationId" build/va.spvasm && ok "no global id on the tid.x path (would double-count the block offset)" || bad "global id present: blockIdx*blockDim + global id double-counts"
 grep -q "CrossWorkgroup" build/va.spvasm && ok "global storage = CrossWorkgroup" || bad "storage class wrong"
 
 # negative: validator must reject a non-SPIR-V file
@@ -169,7 +169,8 @@ assert len(m["files"]) == 16
 assert all(hashlib.sha256(open("hw/suites/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
 PY
 [ "$(spirv-dis hw/suites/multi.spv | grep -c OpEntryPoint)" = 2 ] && ok "multi.spv: two kernels in ONE module" || bad "multi.spv entry points"
-spirv-dis hw/suites/warpSum.spv | grep -q "SubgroupSize 32" && spirv-dis hw/suites/warpSum.spv | grep -q SubgroupShuffleINTEL && ok "shuffle kernels pin sub-group size 32 (one CUDA warp) + SubgroupShuffleINTEL" || bad "shuffle kernel sub-group contract"
+spirv-dis hw/suites/warpSum.spv > build/warpSum.spvasm 2>/dev/null
+grep -q "SubgroupSize 32" build/warpSum.spvasm && grep -q "SubgroupShuffleINTEL" build/warpSum.spvasm && ok "shuffle kernels pin sub-group size 32 (one CUDA warp) + SubgroupShuffleINTEL" || bad "shuffle kernel sub-group contract"
 spirv-dis hw/suites/blockSum.spv > build/blockSum.spvasm 2>/dev/null
 grep -q "OpControlBarrier" build/blockSum.spvasm && grep -q "Workgroup" build/blockSum.spvasm && ok "blockSum: workgroup barrier + Workgroup (shared) storage" || bad "blockSum barrier/shared"
 python3 - <<'PY' && ok "cl_suites verdict helper counts every mismatch" || bad "cl_suites verdict helper"
