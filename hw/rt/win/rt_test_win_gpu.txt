@@ -1,0 +1,11 @@
+devices 1
+device-name Intel(R) Iris(R) Xe Graphics (Bare CUDA Arc)
+props warp=32 cc=7.5 threadsPerBlock>=256:1 smem>=32K:1
+scale f507f32a68c9ba3a
+grid2d ca2ceba394c47bd3
+reduce 7ac19cbfdd7a012a
+streams 66b7b13c3b315f3c
+copy2d 4ec0b3a443f893a0
+meminfo ok:1
+trap-off ok
+trap-on error:1
