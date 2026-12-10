@@ -501,3 +501,42 @@ emits before its definition (spirv-val: "ID has not been defined") — two trans
   now validate. The shim module gained its missing interface id; libcuda_arc re-verified (same five hashes, PASS).
 * **The survey now counts only kernels that translate, optimise, convert and pass spirv-val** (`ptx_survey.py
   --validate`). Before these fixes: 5,775 of 7,112 valid end to end (63 translated but invalid).
+
+## 26. 2026-12-10 — milestone 5: half arithmetic, round-toward-zero add, block votes, fences; lexical register scopes
+
+llama.cpp ggml-cuda: **7,000 of 7,112 kernels (98.4%) translate, optimise, convert and pass spirv-val; 116 of 141
+modules complete** (`evidence/ggml_cuda_survey_m5_20261210.json`, `ptx_survey.py --validate`, bb23, LLVM 21). Up from
+5,775 (section 25).
+
+**Bitwise A/B** (`BCA_FIXTURE_SET=m5 tools/m1_ab.py`, nvcc 13.0 -O3 sm_75 `fixtures/m5/m5_kernels.ptx` from
+`cuda/m5_kernels.cu`; Intel side = the committed Mac-built `hw/m5/*.spv` on Intel's OpenCL CPU runtime, bb23):
+**6/6 outputs bitwise identical to the Quadro RTX 8000** (`evidence/m5_ab_rtx8000_20261210.json`,
+`evidence/m5_ab_intel_cpu_runtime_20261210.json`).
+* `k_h16` / `k_h2`: f16 and packed f16x2 add/sub/mul/fma.rn, 65,536 elements, half of the inputs random bit patterns
+  (NaN, ±inf, subnormals, ±0 all occur) — IEEE RNE with subnormals kept; a NaN result is NVIDIA's canonical 0x7fff.
+* `k_rz`: `add.rz.f32` / `sub.rz.f32` — exact round-toward-zero by TwoSum (RNE sum, then one ulp toward zero when the
+  error has the opposite sign); finite overflow gives ±FLT_MAX, never infinity. Inputs include random bit patterns,
+  ±FLT_MAX, denormals and 1e±30-scaled values.
+* `k_barred`: `bar.red.or.pred` / `bar.red.and.pred` / `bar.red.popc.u32` (`__syncthreads_or/and/count`) ->
+  `work_group_any/all/reduce_add`; per-block patterns all-zero, all-set, one-set, one-clear, random (values 0/7/-1).
+* `k_fence`: `membar.cta/gl/sys` -> LLVM `fence seq_cst` at workgroup / device / system scope. This proves the forms
+  translate, load and run with the right results; it does NOT prove ordering (the barrier orders the test).
+
+**Found and fixed: inline-asm scopes clobbered the enclosing register (silent miscompile).** nvcc wraps inline asm in
+`{ .reg .pred %p1; ... }` scopes that shadow function registers (`.reg .pred %p<3>`). The translator keyed registers by
+name with one slot each, so the scope's `%p1` overwrote the function's: in `k_barred` the `@%p1 bra` (i >= n) guard
+after three `__syncthreads_*` scopes read the scopes' predicate and threads with a non-zero input skipped their
+stores. RED (pre-fix translator, same PTX and inputs): `k_barred` DIFFER — 13,056 / 31,370 / 31,370 words wrong
+across its three output slots; the other five outputs were already bitwise. Fix: `scope_rename()` in
+`translator/ptx2llvm.c` renames a scoped register to `NAME$s<k>` inside its scope when it shadows an enclosing
+register or reuses a sibling scope's name with another type; other names are untouched, so **every previously
+committed SPIR-V file rebuilt byte-identical** (all earlier RTX 8000 / Iris Xe results stand). Exposure: **411 llama.cpp
+kernels in 21 modules contain such a shadowing scope** — they were counted as translated before this fix and could
+have computed wrong results; the 7,000 count includes them, now correctly scoped.
+Harness: 72/72 (`test/run_tests.sh`), including a red control (one changed output hash fails the compare) and a check
+that k_barred's three scoped `%p1` get their own slots.
+
+Not yet: these m5 results are on Intel's CPU runtime; the Iris Xe GPU run is queued with the laptop. Remaining 112
+kernels: 49 untraceable printf formats, 12 `wmma.load` m8n32k16, volatile/relaxed stores, `atom.shared.add.u32`,
+partial-warp `shfl`/`bar.warp.sync` masks, `rcp.rn.f32`, 2 fp64 converts (target has no fp64), 4 same-scope
+register redeclarations.

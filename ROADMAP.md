@@ -72,4 +72,9 @@ Progress 2026-12-10 (milestone 2, VERIFIED.md sections 19-20): 47 -> 1,924 of 7,
 dynamic + generic shared memory, module lookup tables, trap/printf as a host-visible abort, all bitwise vs the
 RTX 8000. Next (2c): exact .ftz float semantics (flush subnormal inputs/outputs), bar.warp.sync, vector mov packing
 (half2 {lo,hi}, named inline-asm regs), prmt, mul.wide.u16, dp4a, popc; then tensor cores (ldmatrix/mma).
-
+Progress 2026-12-10 (milestones 2c-5, VERIFIED.md sections 21-26): 1,924 -> 7,000 of 7,112 kernels (98.4%), 116 of 141
+modules complete, every kernel counted only if it passes spirv-val. Exact ftz/NaN/min/max, bit ops, warp vote, tensor
+cores (mma/ldmatrix/movmatrix), half arithmetic, round-toward-zero add, block votes, fences; inline-asm register
+scopes fixed (411 kernels had been silently mis-scoped). Next: the last 112 (printf format tracing, wmma.load
+m8n32k16, volatile/relaxed stores, shared atomics, partial-warp masks, rcp.rn), the Iris Xe GPU run of m1-m5, then
+the CUDA runtime API surface (cudaMalloc/Memcpy/streams) and cuBLAS GEMM for an end-to-end llama.cpp launch.

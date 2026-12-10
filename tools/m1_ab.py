@@ -24,6 +24,29 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m5":
+        r = random.Random(17); n = 65536; g = (n // 256, 1)
+        # halves: 1/2 random bit patterns (NaN, inf, subnormal, signed zero all occur), 1/2 moderate values
+        hb = lambda m: struct.pack(f"<{m}H", *[r.getrandbits(16) if k % 2 else
+                                               struct.unpack("<H", struct.pack("<e", r.uniform(-60, 60)))[0] for k in range(m)])
+        sp = [0.0, -0.0, float("inf"), -float("inf"), float("nan"), 3.4028235e38, -3.4028235e38, 1.4e-45, -1.4e-45,
+              1.1754944e-38, 1.0, -1.0, 16777216.0, 1e-8]
+        def fl():
+            return struct.pack(f"<{n}f", *[sp[r.randrange(len(sp))] if k % 4 == 0 else
+                                           struct.unpack("<f", struct.pack("<I", r.getrandbits(32)))[0] if k % 4 == 1 else
+                                           r.uniform(-1e6, 1e6) * 10 ** r.randint(-30, 30) for k in range(n)])
+        # per-block predicate patterns: all zero, all set, one set, one clear, random
+        pat = []
+        for blk in range(n // 256):
+            kind = blk % 5
+            pat += [0 if kind == 0 else 1 if kind == 1 else int(t == blk % 256) if kind == 2 else int(t != 3) if kind == 3
+                    else r.choice([0, 0, 0, 7, -1]) for t in range(256)]
+        ints = struct.pack(f"<{n}i", *pat)
+        return [("k_h16", [("out", 8 * n), ("in", hb(n)), ("in", hb(n)), ("in", hb(n)), ("i32", n)], g, (256, 1), 0),
+                ("k_h2", [("out", 16 * n), ("in", hb(2 * n)), ("in", hb(2 * n)), ("in", hb(2 * n)), ("i32", n)], g, (256, 1), 0),
+                ("k_rz", [("out", 8 * n), ("in", fl()), ("in", fl()), ("i32", n)], g, (256, 1), 0),
+                ("k_barred", [("out", 12 * n), ("in", ints), ("i32", n)], g, (256, 1), 0),
+                ("k_fence", [("out", 4 * n), ("out", 4 * n), ("in", ints), ("i32", n)], g, (256, 1), 0)]
     if SET == "m4":
         r = random.Random(13); NB = 512
         i32 = lambda n, lo, hi: struct.pack(f"<{n}i", *[r.randint(lo, hi) for _ in range(n)])

@@ -268,6 +268,24 @@ r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", "evidence/m4_ab
 lines = r.stdout.splitlines()
 assert r.returncode == 0 and sum(l.startswith("  BITWISE") for l in lines) == 3 and sum(l.startswith("  WITHIN") for l in lines) == 2, r.stdout
 PY
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh m5 k_h16 k_h2 k_rz k_barred k_fence >/dev/null 2>&1 && ok "m5 fixtures (f16/f16x2 add/sub/mul/fma, add/sub.rz.f32, bar.red or/and/popc, membar cta/gl/sys) translate" || bad "m5 fixture build"
+python3 - <<'PY' && ok "m5: 6/6 outputs bitwise vs RTX 8000; red: a 1-hash change fails the compare; k_barred's shadowing scope %p1 is renamed" || bad "m5 evidence"
+import hashlib, json, os, re, subprocess, sys, tempfile
+m = json.load(open("hw/m5/MANIFEST.json"))
+assert len(m["files"]) == 5 and all(hashlib.sha256(open("hw/m5/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+A, B = "evidence/m5_ab_rtx8000_20261210.json", "evidence/m5_ab_intel_cpu_runtime_20261210.json"
+env = dict(os.environ, BCA_FIXTURE_SET="m5")
+r = subprocess.run([sys.executable, "tools/m1_ab.py", "compare", A, B], capture_output=True, text=True, env=env)
+assert r.returncode == 0 and sum(l.startswith("  BITWISE") for l in r.stdout.splitlines()) == 6, r.stdout
+b = json.load(open(B)); b["cases"]["k_barred"][0]["sha256"] = "0" * 64          # red control: one output differs
+with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as t: json.dump(b, t)
+assert subprocess.run([sys.executable, "tools/m1_ab.py", "compare", A, t.name], capture_output=True, text=True, env=env).returncode != 0
+os.unlink(t.name)
+ptx = open("fixtures/m5/m5_kernels.ptx").read(); body = ptx[ptx.index(".entry k_barred("):]
+assert re.search(r"\.reg \.pred\s+%p<3>", body) and re.search(r"\{\s*\n\s*\.reg \.pred\s+%p1;", body)   # the shadowing exists
+ir = subprocess.run(["translator/ptx2llvm.bin", "fixtures/m5/m5_kernels.ptx", "k_barred"], capture_output=True, text=True).stdout
+assert "%slot.p1 = alloca" in ir and len(re.findall(r"%slot\.p1\$s\d+ = alloca", ir)) == 3, "scope pass did not give each scope its own %p1"
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"
