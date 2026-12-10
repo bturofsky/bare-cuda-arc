@@ -184,10 +184,10 @@ static int get_val(ctx *c, const char *o, const char *want) {
   if (o[0] == '%') {
     if (!strcmp(o, "%tid.x") || !strcmp(o, "%ctaid.x") || !strcmp(o, "%ntid.x") || !strcmp(o, "%nctaid.x") ||
         !strcmp(o, "%laneid")) {
-      snprintf(c->fail, 160, "special register %s used as a direct operand", o); return -1;
+      snprintf(c->fail, sizeof(c->fail), "special register %s used as a direct operand", o); return -1;
     }
     const char *ty = slot_type_of(c, o);
-    if (!ty) { snprintf(c->fail, 160, "unsupported register class: %s", o); return -1; }
+    if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported register class: %s", o); return -1; }
     int v = slot_load(c, o, ty);
     if (!strcmp(ty, want)) return v;
     int r = c->tmp++;
@@ -195,7 +195,7 @@ static int get_val(ctx *c, const char *o, const char *want) {
     else if (!strcmp(ty, "i64") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
     else if (!strcmp(ty, "i32") && !strcmp(want, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
     else if (!strcmp(ty, "float") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
-    else { snprintf(c->fail, 160, "operand %s is %s, needed %s", o, ty, want); return -1; }
+    else { snprintf(c->fail, sizeof(c->fail), "operand %s is %s, needed %s", o, ty, want); return -1; }
     return r;
   }
   if (!strncmp(o, "0f", 2) && strlen(o) == 10) {
@@ -203,36 +203,36 @@ static int get_val(ctx *c, const char *o, const char *want) {
     int r = c->tmp++;
     if (!strcmp(want, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %lu to float\n", r, bits);
     else if (!strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = add i32 0, %lu\n", r, bits);
-    else { snprintf(c->fail, 160, "float immediate %s used as %s", o, want); return -1; }
+    else { snprintf(c->fail, sizeof(c->fail), "float immediate %s used as %s", o, want); return -1; }
     return r;
   }
   if (is_int_imm(o)) {
     int r = c->tmp++;
-    if (!strcmp(want, "float")) { snprintf(c->fail, 160, "integer immediate %s used as f32", o); return -1; }
+    if (!strcmp(want, "float")) { snprintf(c->fail, sizeof(c->fail), "integer immediate %s used as f32", o); return -1; }
     sb_put(&c->out, "  %%t%d = add %s 0, %lld\n", r, want, imm_value(o));
     return r;
   }
   int off = shared_offset(c, o);
   if (off >= 0) {
     int r = c->tmp++;
-    if (!strcmp(want, "float")) { snprintf(c->fail, 160, "shared symbol %s used as f32", o); return -1; }
+    if (!strcmp(want, "float")) { snprintf(c->fail, sizeof(c->fail), "shared symbol %s used as f32", o); return -1; }
     sb_put(&c->out, "  %%t%d = add %s 0, %d\n", r, want, off);
     return r;
   }
-  snprintf(c->fail, 160, "unsupported operand: %s", o);
+  snprintf(c->fail, sizeof(c->fail), "unsupported operand: %s", o);
   return -1;
 }
 
 static int put_val(ctx *c, const char *dst, const char *have, int v) {
   const char *ty = slot_type_of(c, dst);
-  if (!ty) { snprintf(c->fail, 160, "unsupported destination register: %s", dst); return -1; }
+  if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported destination register: %s", dst); return -1; }
   if (!strcmp(ty, have)) { slot_store(c, dst, ty, v); return 0; }
   int r = c->tmp++;
   if (!strcmp(have, "i32") && !strcmp(ty, "i64")) sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", r, v);
   else if (!strcmp(have, "i64") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
   else if (!strcmp(have, "i32") && !strcmp(ty, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
   else if (!strcmp(have, "float") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
-  else { snprintf(c->fail, 160, "cannot store %s into %s register %s", have, ty, dst); return -1; }
+  else { snprintf(c->fail, sizeof(c->fail), "cannot store %s into %s register %s", have, ty, dst); return -1; }
   slot_store(c, dst, ty, r);
   return 0;
 }
@@ -266,7 +266,7 @@ static int split_addr(const char *bracketed, char *base, size_t cap, long long *
 /* pointer to a global address operand: i64 flat address + offset -> ptr addrspace(1) */
 static int global_ptr(ctx *c, const char *bracketed) {
   char base[96]; long long off;
-  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, 160, "unsupported address %s", bracketed); return -1; }
+  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", bracketed); return -1; }
   int a = get_val(c, base, "i64");
   if (a < 0) return -1;
   if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", b, a, off); a = b; }
@@ -278,8 +278,8 @@ static int global_ptr(ctx *c, const char *bracketed) {
 /* pointer into the pooled __shared__ allocation: i32 byte offset -> ptr addrspace(3) */
 static int shared_ptr(ctx *c, const char *bracketed) {
   char base[96]; long long off;
-  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, 160, "unsupported address %s", bracketed); return -1; }
-  if (c->nshared == 0) { snprintf(c->fail, 160, "ld/st.shared with no .shared declaration"); return -1; }
+  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "unsupported address %s", bracketed); return -1; }
+  if (c->nshared == 0) { snprintf(c->fail, sizeof(c->fail), "ld/st.shared with no .shared declaration"); return -1; }
   int a = get_val(c, base, "i32");
   if (a < 0) return -1;
   if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i32 %%t%d, %lld\n", b, a, off); a = b; }
@@ -330,18 +330,18 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   /* ---- parameter loads ----------------------------------------------------- */
   if (!strncmp(op, "ld.param.", 9)) {
     int pi = param_index(c, o2);
-    if (pi < 0) { snprintf(c->fail, 160, "ld.param from %s", o2); return 2; }
+    if (pi < 0) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", o2); return 2; }
     const char *ty = op_type(op);
-    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     int v = c->tmp++;
     if (c->params[pi].is_ptr) {
-      if (strcmp(ty, "i64")) { snprintf(c->fail, 160, "pointer param %s loaded as %s", o2, ty); return 2; }
+      if (strcmp(ty, "i64")) { snprintf(c->fail, sizeof(c->fail), "pointer param %s loaded as %s", o2, ty); return 2; }
       sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(1) %%%s to i64\n", v, c->params[pi].name);
     } else if (c->params[pi].ptype == 'f') {
-      if (strcmp(ty, "float")) { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
+      if (strcmp(ty, "float")) { snprintf(c->fail, sizeof(c->fail), "param type mismatch %s", o2); return 2; }
       sb_put(&c->out, "  %%t%d = fadd float %%%s, 0.0\n", v, c->params[pi].name);
     } else {
-      if (strcmp(ty, "i32")) { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
+      if (strcmp(ty, "i32")) { snprintf(c->fail, sizeof(c->fail), "param type mismatch %s", o2); return 2; }
       sb_put(&c->out, "  %%t%d = add i32 %%%s, 0\n", v, c->params[pi].name);
     }
     CK(put_val(c, o1, ty, v));
@@ -351,9 +351,9 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   /* ---- moves --------------------------------------------------------------- */
   if (!strncmp(op, "mov.", 4)) {
     const char *ty = op_type(op);
-    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     int v = special_reg(c, o2);
-    if (v == -2) v = get_val(c, o2, ty); else if (strcmp(ty, "i32")) { snprintf(c->fail, 160, "special register into %s", op); return 2; }
+    if (v == -2) v = get_val(c, o2, ty); else if (strcmp(ty, "i32")) { snprintf(c->fail, sizeof(c->fail), "special register into %s", op); return 2; }
     CK(v);
     CK(put_val(c, o1, ty, v));
     return 0;
@@ -404,7 +404,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   }
   if (!strcmp(op, "bfi.b32")) {
     /* bfi.b32 d, a, b, pos, len: insert a[len-1:0] into b at pos (pos/len use their low 8 bits) */
-    if (ntok < 6) { snprintf(c->fail, 160, "bfi.b32 operand count"); return 2; }
+    if (ntok < 6) { snprintf(c->fail, sizeof(c->fail), "bfi.b32 operand count"); return 2; }
     int a = get_val(c, o2, "i32"); CK(a);
     int b = get_val(c, o3, "i32"); CK(b);
     int ps = get_val(c, o4, "i32"); CK(ps);
@@ -451,7 +451,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     else if (strstr(op, ".le.")) cmp = is_f ? "ole" : is_u ? "ule" : "sle";
     else if (strstr(op, ".gt.")) cmp = is_f ? "ogt" : is_u ? "ugt" : "sgt";
     else if (strstr(op, ".ge.")) cmp = is_f ? "oge" : is_u ? "uge" : "sge";
-    if (!ty || !cmp) { snprintf(c->fail, 160, "unsupported setp: %s", op); return 2; }
+    if (!ty || !cmp) { snprintf(c->fail, sizeof(c->fail), "unsupported setp: %s", op); return 2; }
     int a = get_val(c, o2, ty); CK(a);
     int b = get_val(c, o3, ty); CK(b);
     int r = c->tmp++;
@@ -461,7 +461,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   }
   if (!strncmp(op, "selp.", 5)) {
     const char *ty = op_type(op);
-    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     int a = get_val(c, o2, ty); CK(a);
     int b = get_val(c, o3, ty); CK(b);
     int p = get_val(c, o4, "i1"); CK(p);
@@ -514,8 +514,8 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     return 0;
   }
   if (!strcmp(op, "bar.sync") || !strcmp(op, "barrier.sync") || !strcmp(op, "bar.sync.aligned")) {
-    if (o1[0] && strcmp(o1, "0")) { snprintf(c->fail, 160, "named barrier %s unsupported", o1); return 2; }
-    if (ntok > 2) { snprintf(c->fail, 160, "bar.sync with a thread count unsupported"); return 2; }
+    if (o1[0] && strcmp(o1, "0")) { snprintf(c->fail, sizeof(c->fail), "named barrier %s unsupported", o1); return 2; }
+    if (ntok > 2) { snprintf(c->fail, sizeof(c->fail), "bar.sync with a thread count unsupported"); return 2; }
     /* __syncthreads orders shared AND global memory within the block: CLK_LOCAL | CLK_GLOBAL */
     sb_put(&c->out, "  call spir_func void @_Z7barrierj(i32 3) #0\n");   /* #0 = convergent: never duplicated into divergent paths */
     c->uses_barrier = 1;
@@ -532,18 +532,18 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   if (!strncmp(op, "shfl.", 5)) {
     const char *mode = strstr(op, ".up.") ? "up" : strstr(op, ".down.") ? "down"
                      : strstr(op, ".bfly.") ? "bfly" : strstr(op, ".idx.") ? "idx" : NULL;
-    if (!mode || !strstr(op, ".b32")) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    if (!mode || !strstr(op, ".b32")) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
     if (ntok == 6 && strcmp(tok[5], "-1") && strcmp(tok[5], "0xffffffff") && strcmp(tok[5], "0xFFFFFFFF") &&
         !(tok[5][0] == '%' && reg_is_full_mask(c, tok[5]))) {
-      snprintf(c->fail, 160, "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
+      snprintf(c->fail, sizeof(c->fail), "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
     }
-    if (ntok < 5 || ntok > 6) { snprintf(c->fail, 160, "shfl operand count %d", ntok - 1); return 2; }
+    if (ntok < 5 || ntok > 6) { snprintf(c->fail, sizeof(c->fail), "shfl operand count %d", ntok - 1); return 2; }
     char dst[96], pdst[96] = "";
     snprintf(dst, sizeof dst, "%s", o1);
     char *bar = strchr(dst, '|');
     if (bar) { *bar = 0; snprintf(pdst, sizeof pdst, "%s", bar + 1); }
     const char *dty = slot_type_of(c, dst);
-    if (!dty || (strcmp(dty, "float") && strcmp(dty, "i32"))) { snprintf(c->fail, 160, "shfl destination %s", dst); return 2; }
+    if (!dty || (strcmp(dty, "float") && strcmp(dty, "i32"))) { snprintf(c->fail, sizeof(c->fail), "shfl destination %s", dst); return 2; }
     c->uses_subgroups = 1;
     int a = get_val(c, o2, dty); CK(a);
     int b = get_val(c, o3, "i32"); CK(b);
@@ -595,7 +595,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     return 1;
   }
 
-  snprintf(c->fail, 160, "unsupported PTX opcode: %s", op);
+  snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op);
   return 2;
 #undef CK
 }
