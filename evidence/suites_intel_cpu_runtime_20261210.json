@@ -1,0 +1,131 @@
+{
+ "device": {
+  "name": "AMD Ryzen Threadripper PRO 9965WX 24-Cores     ",
+  "vendor": "Intel(R) Corporation",
+  "driver": "2026.22.11.0.18_160000.xmain-hotfix",
+  "device_version": "OpenCL 3.1 (Build 0)",
+  "il_version": "SPIR-V_1.0 SPIR-V_1.1 SPIR-V_1.2 SPIR-V_1.3 SPIR-V_1.4",
+  "compute_units": 48,
+  "max_work_group_size": 8192,
+  "global_mem_bytes": 131949723648,
+  "max_alloc_bytes": 65974861824,
+  "subgroup_sizes": [
+   4,
+   8,
+   16,
+   32,
+   64
+  ],
+  "has_cl_khr_il_program": true,
+  "has_cl_intel_subgroups": true
+ },
+ "device_type": "cpu",
+ "utc": "2026-12-10T04:01:52Z",
+ "suites": {
+  "launch": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0
+   ],
+   "checked": "2x1024"
+  },
+  "realfat": {
+   "ok": true,
+   "mismatches": 0,
+   "checked": "1024 (real nvcc 12.4 fatbin, LZ4 PTX)"
+  },
+  "compress": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0
+   ],
+   "checked": "zstd 1024 + deflate 1024"
+  },
+  "multi": {
+   "ok": true,
+   "mismatches": [
+    0,
+    0,
+    0
+   ],
+   "checked": "vectorAdd, scale(f32 2.5), cached vectorAdd"
+  },
+  "loop": {
+   "ok": true,
+   "mismatches": 0,
+   "checked": "1024 by 512 threads x 2 iterations (grid-stride, %nctaid.x)"
+  },
+  "reduce": {
+   "ok": true,
+   "blockSum": 32896.0,
+   "want": 32896.0,
+   "atomicCount": 128,
+   "want_count": 128
+  },
+  "pool": {
+   "ok": true,
+   "got": [
+    -1.0,
+    -10.0
+   ],
+   "want": [
+    -1.0,
+    -10.0
+   ]
+  },
+  "shfl": {
+   "ok": true,
+   "mismatches": {
+    "warpSum_bfly": 0,
+    "warpScan_up_dp": 0,
+    "selp_u64": 0
+   },
+   "checked": "256 lanes each"
+  },
+  "simd": {
+   "ok": true,
+   "mismatches": {
+    "shfl_idx_broadcast": 0,
+    "selp_f32_imm": 0
+   },
+   "checked": "256 lanes each"
+  },
+  "stream": {
+   "ok": true,
+   "mismatches": 0,
+   "gpu_ms": 0.467952,
+   "enqueue_returned_s": 0.1303,
+   "checked": "1048576 elements, async enqueue + event wait"
+  },
+  "isa_cache": {
+   "ok": true,
+   "binary_bytes": 6244,
+   "binary_sha256_16": "48d150c8ff09c760",
+   "il_build_ms": 15.67,
+   "binary_load_ms": 0.72,
+   "mismatches": [
+    0,
+    0
+   ]
+  },
+  "gemm": {
+   "ok": true,
+   "max_rel_err_vs_float64": 2.9329452733983796e-06,
+   "gpu_ms": 0.225328,
+   "checked": "128x128x128, all 16384 elements"
+  },
+  "perf": {
+   "ok": true,
+   "translated_ms_median": 3.0178,
+   "native_ms_median": 2.888,
+   "ratio": 1.045,
+   "gate": "<= 2.0",
+   "runs": 30,
+   "n": 16777216
+  }
+ },
+ "passed": 13,
+ "total": 13
+}

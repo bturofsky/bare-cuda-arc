@@ -31,6 +31,10 @@ build sel64Off   $S/shfl_reduce.ptx _Z7sel64OffPfS_i
 build shflTest   $S/shfl_sel.ptx _Z8shflTestPfS_i
 build selpTest   $S/shfl_sel.ptx _Z8selpTestPfS_i
 build sgemm      $S/sgemm.ptx sgemm          # real nvcc 13.0 -O3 output (cuda/sgemm.cu)
+# native-quality hand-written baseline for the GPU-clock performance gate (cl_suites perf)
+"$LLVM_BIN/opt" -O2 -o "$T/native.opt.ll" test/perf_baseline.ll 2>/dev/null
+llvm-spirv $SPV_FLAGS "$T/native.opt.ll" -o "$OUT/native_vectorAdd.spv"
+spirv-val --target-env spv1.2 "$OUT/native_vectorAdd.spv"
 for fb in real zstd deflate; do
   ./scan/arcscan fixtures/vectorAdd.$fb.fatbin --emit-ptx "$T/$fb.ptx" >/dev/null
   build "fatbin_$fb" "$T/$fb.ptx" _Z9vectorAddPKfS0_Pfi

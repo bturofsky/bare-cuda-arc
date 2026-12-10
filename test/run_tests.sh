@@ -160,10 +160,10 @@ spirv-dis hw/iris-xe/vectorAdd_prefix.spv | grep -qE "get_global_id|GlobalInvoca
 
 hr "on-device suite artifacts (hardware-free build + structure)"
 bash scripts/build_suites.sh >/dev/null 2>&1 && ok "all 12 suite kernels (incl. nvcc 13 -O3 SGEMM) + 3 fatbin modules translate, optimise, convert and spirv-val clean" || bad "suite artifact build"
-python3 - <<'PY' && ok "hw/suites MANIFEST sha256 matches every artifact (15)" || bad "hw/suites MANIFEST mismatch"
+python3 - <<'PY' && ok "hw/suites MANIFEST sha256 matches every artifact (16, incl. native baseline)" || bad "hw/suites MANIFEST mismatch"
 import hashlib, json
 m = json.load(open("hw/suites/MANIFEST.json"))
-assert len(m["files"]) == 15
+assert len(m["files"]) == 16
 assert all(hashlib.sha256(open("hw/suites/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
 PY
 [ "$(spirv-dis hw/suites/multi.spv | grep -c OpEntryPoint)" = 2 ] && ok "multi.spv: two kernels in ONE module" || bad "multi.spv entry points"

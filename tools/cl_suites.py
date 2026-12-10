@@ -17,6 +17,7 @@ OpenCL API and checks EVERY output element against CPU truth. Exit 0 only if all
   simd      shfl.idx lane-0 broadcast; selp.f32 with a 0f00000000 immediate
   stream    non-blocking enqueue + event wait; GPU timestamps -> elapsed > 0
   gemm      nvcc-compiled tiled shared-memory SGEMM, translated: 128^3, every element vs float64 truth
+  perf      GPU-clock gate: translated vectorAdd vs hand-written native baseline, median of 30, ratio <= 2.0
   isa_cache device binary saved from the first build (CL_PROGRAM_BINARIES) and reloaded with
             clCreateProgramWithBinary: identical results, load time recorded
 Device for the suites: the Intel OpenCL device (GPU by default; --device cpu = Intel's CPU runtime, a functional
@@ -270,9 +271,31 @@ def s_gemm(D):
     return {"ok": worst < 1e-5, "max_rel_err_vs_float64": worst, "gpu_ms": ms, "checked": f"{n}x{n}x{n}, all {n*n} elements"}
 
 
+def s_perf(D):
+    """GPU-clock performance gate (family F5): translated vectorAdd vs the hand-written native-quality baseline,
+    same N, same buffers, device timestamps; ratio of medians must be <= 2.0."""
+    pt, _ = D.program("vectorAdd.spv"); pn, _ = D.program("native_vectorAdd.spv")
+    n = 1 << 24; a, b = rnd_floats(n, 17), rnd_floats(n, 18)
+    want = None
+    tt, tn = [], []
+    for rep in range(30):
+        for prog, kern, sink in ((pt, "_Z9vectorAddPKfS0_Pfi", tt), (pn, "vectorAdd_native", tn)):
+            (c,), ms = D.launch(prog, kern, [("in", C.c_float, a), ("in", C.c_float, b), ("out", C.c_float, n), ("i32", n)], n // 256, 256)
+            sink.append(ms)
+            if rep == 0:
+                if want is None:
+                    want = [F32(x + y) for x, y in zip(a, b)]
+                if bad(c, want):
+                    return {"ok": False, "error": f"{kern} wrong output"}
+    med = lambda v: sorted(v)[len(v) // 2]
+    ratio = med(tt) / med(tn)
+    return {"ok": ratio <= 2.0, "translated_ms_median": round(med(tt), 4), "native_ms_median": round(med(tn), 4),
+            "ratio": round(ratio, 3), "gate": "<= 2.0", "runs": 30, "n": n}
+
+
 SUITES = {"launch": s_launch, "realfat": s_realfat, "compress": s_compress, "multi": s_multi, "loop": s_loop,
           "reduce": s_reduce, "pool": s_pool, "shfl": s_shfl, "simd": s_simd, "stream": s_stream, "isa_cache": s_isa_cache,
-          "gemm": s_gemm}
+          "gemm": s_gemm, "perf": s_perf}
 
 
 def main(argv):

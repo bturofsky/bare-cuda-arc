@@ -33,6 +33,10 @@
    "bytes": 2756,
    "sha256": "6d899a05ca483be3841a4baaee7efa34585dfd114677f227c9c16e7a2ca90923"
   },
+  "native_vectorAdd.spv": {
+   "bytes": 1364,
+   "sha256": "c9a715bd72d73d67b256eed293da74844989efc5259dffd3d24edb85c0399796"
+  },
   "scaleLoop.spv": {
    "bytes": 1976,
    "sha256": "2c582a602b974b808218492e0f64fc56a5f65889e75eda72079fa6538f8ba1b3"

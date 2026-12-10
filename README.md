@@ -41,16 +41,16 @@ unsupported.
 
 | Capability | Bare CUDA Metal (Apple) | Bare CUDA Arc (Intel) |
 |---|---|---|
-| Real CUDA kernels executing | M4 GPU, 14 suites | 12 suites on Intel OpenCL (CPU runtime); **Iris Xe GPU run pending** |
+| Real CUDA kernels executing | M4 GPU, 14 suites | 13 suites on Intel OpenCL (CPU runtime); **Iris Xe GPU run pending** |
 | Bitwise vs RTX 8000 | vectorAdd | **12 cases**, incl. random-float reductions, shuffles, SGEMM 512^3 |
 | GEMM | cuBLAS -> MPS, ~1e-5 tolerance | **nvcc SGEMM kernel translated**, bitwise = RTX 8000, rel err 1.39e-5 (cuBLAS 1.36e-5) |
 | Shared memory, barriers, atomics, ISA-exact shuffles | yes | yes (sub-groups pinned to 32) |
 | Real / zstd / deflate fatbins, multi-kernel modules, streams + events | yes | yes |
 | CUDA driver API (unmodified programs) | shim | **libcuda_arc**: one binary, NVIDIA and Intel, identical output hashes |
 | AOT, no run-time translation; device-binary cache | `.metallib` | SPIR-V + `CL_PROGRAM_BINARIES` (0.68 ms reload) |
-| GPU-clock performance gate | 1.446x measured | pending the Iris Xe |
+| Performance gate (device clock, translated / native) | 1.446x on the M4 GPU | 1.045x on the Intel CPU device; Iris Xe pending |
 
-See VERIFIED.md sections 8-12.
+See VERIFIED.md sections 8-13.
 
 ## Verified today (v0, all measured — see [VERIFIED.md](VERIFIED.md))
 

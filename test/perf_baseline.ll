@@ -6,14 +6,14 @@
 ; claims wait for the hardware gate (A1).
 target triple = "spir64-unknown-unknown"
 
-declare spir_func i32 @_Z13get_global_idj(i32)
-declare spir_func i32 @_Z12get_group_idj(i32)
+declare spir_func i64 @_Z13get_global_idj(i32)
 
 define spir_kernel void @vectorAdd_native(
     ptr addrspace(1) %a, ptr addrspace(1) %b, ptr addrspace(1) %c,
     i32 %n, i32 %_ntid_x) {
 entry:
-  %tid = call spir_func i32 @_Z13get_global_idj(i32 0)
+  %tid64 = call spir_func i64 @_Z13get_global_idj(i32 0)
+  %tid = trunc i64 %tid64 to i32
   %cond = icmp ult i32 %tid, %n
   br i1 %cond, label %body, label %end
 body:
@@ -29,3 +29,8 @@ body:
 end:
   ret void
 }
+
+; size_t builtins + OpenCL module identity (as clang emits; the 32-bit imported form crashes Intel's compiler)
+!opencl.ocl.version = !{!0}
+!opencl.spir.version = !{!0}
+!0 = !{i32 2, i32 0}

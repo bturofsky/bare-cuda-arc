@@ -190,3 +190,12 @@ translated at run time); a 2-D grid -> `CUDA_ERROR_NOT_SUPPORTED`. Kernels: `cud
 sm_75), AOT via `scripts/build_shim_registry.sh` (registry keyed by sha256 of the exact module image). Device memory is
 OpenCL coarse-grain SVM, so CUdeviceptr values are real device addresses. Record: `evidence/shim_same_binary_20261210.txt`.
 The Iris Xe GPU run (`CUDA_ARC_DEVICE=gpu`, Windows build of the shim) is pending.
+
+## 13. 2026-12-10 — complete suite record (13/13) incl. the GPU-clock performance gate, Intel OpenCL CPU device
+
+`python tools/cl_suites.py --device cpu`: **13/13 suites pass** — launch, realfat, compress, multi, loop, reduce, pool,
+shfl, simd, stream, isa_cache, gemm, perf (`evidence/suites_intel_cpu_runtime_20261210.json`).
+`perf` (family F5 gate, device timestamps, median of 30, N = 16,777,216): translated vectorAdd 3.018 ms vs the
+hand-written native-quality baseline (`test/perf_baseline.ll`, now size_t builtins + OpenCL identity so Intel's
+compiler accepts it) 2.888 ms -> **ratio 1.045x** (gate <= 2.0; an earlier run measured 1.098x). This is the CPU
+device; the Iris Xe GPU-clock ratio is the number that compares with Bare CUDA Metal's 1.446x and is pending.
