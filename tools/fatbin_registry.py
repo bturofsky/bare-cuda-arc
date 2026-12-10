@@ -9,13 +9,15 @@ that nvcc's host code passes to __cudaRegisterFatBinary (libcudart_arc -> cuModu
 
 Registry line: <sha256> <fbN.spv> [@native=fbN.<device>.bin] <kernel>=<bca-abi> ...  (the translator's own `; bca-abi`
 launch ABI line; `--ocloc PATH [--device tgllp]` adds precompiled Intel GPU machine code per module).
-A module with any kernel the translator refuses gets NO registry line: it fails loudly at load (no partial module).
+A kernel the translator refuses (exit 2: a named unsupported feature) is left out of its module and listed as
+`name=!reason`: the driver refuses that lookup loudly; the module's other kernels load. A module whose kernels ALL fail,
+or any other failure (invalid IR, spirv-val), gets no registry line.
 
 Fatbin container (as laid out by nvcc; header fields read by position): file header {u32 magic 0xBA55ED50, u16 version,
 u16 header_size, u64 payload_size}; then entries {u16 kind (1 = PTX, 2 = ELF/SASS), u16, u32 header_size,
 u64 payload_size, ..., u32 arch @28, ..., u64 flags @40, ..., u64 uncompressed_size @56}, payload after the entry
 header. Compressed entries (flag 0x2000) are refused, not guessed at."""
-import hashlib, json, os, struct, subprocess, sys, tempfile
+import hashlib, json, os, re, struct, subprocess, sys, tempfile
 
 MAGIC = 0xBA55ED50
 
@@ -121,18 +123,22 @@ def build(outdir, llvm_bin, spirv_max, root, ocloc=None, device="tgllp"):
     meta = json.load(open(os.path.join(outdir, "fatbins.json")))
     tr = os.path.join(root, "translator/ptx2llvm.bin")
     spvi = os.path.join(root, "build/spv_interface")
-    lines, failed = [], []
+    lines, failed, partial = [], [], []
     for r in meta["fatbins"]:
         if not r["ptx"]:
             failed.append((r["n"], r.get("error"))); continue
         ptxp = os.path.join(outdir, r["ptx"])
         text = open(ptxp).read()
-        import re
         kernels = re.findall(r"\.entry\s+([\w$]+)\s*\(", text)
         with tempfile.TemporaryDirectory() as t:
-            lls, abis, err = [], [], None
+            lls, abis, err, refused_k = [], [], None, []
             for k in kernels:
                 p = subprocess.run([tr, ptxp, k], capture_output=True, text=True)
+                if p.returncode == 2:
+                    # an honest per-kernel refusal (unsupported feature, named): the module is built from the other
+                    # kernels and the registry marks this one `name=!reason`, so looking it up fails loudly at run time
+                    why = re.sub(r"[^A-Za-z0-9_.%-]+", "_", p.stderr.strip().replace("ptx2llvm: honesty hard-fail: ", ""))[:120]
+                    abis.append(f"{k}=!{why}"); refused_k.append((k, p.stderr.strip()[:200])); continue
                 if p.returncode != 0:
                     err = f"{k}: {p.stderr.strip()[:200]}"; break
                 abi = next((l for l in p.stdout.splitlines() if l.startswith("; bca-abi ")), None)
@@ -143,6 +149,8 @@ def build(outdir, llvm_bin, spirv_max, root, ocloc=None, device="tgllp"):
                 f = os.path.join(t, f"k{len(lls)}.ll"); open(f, "w").write(p.stdout); lls.append(f)
             if err is None and not kernels:
                 err = "no kernels"
+            if err is None and not lls:
+                err = "every kernel refused: " + "; ".join(f"{k}: {e}" for k, e in refused_k)[:300]
             if err is None:
                 spv = os.path.join(outdir, f"fb{r['n']}.spv")
                 steps = [[os.path.join(llvm_bin, "llvm-link"), "-S", *lls, "-o", os.path.join(t, "m.ll")],
@@ -170,10 +178,15 @@ def build(outdir, llvm_bin, spirv_max, root, ocloc=None, device="tgllp"):
                     native = f"@native={os.path.basename(base)}.bin "
             if err is None:
                 lines.append(f"{r['sha256']} fb{r['n']}.spv " + native + " ".join(abis))
+                for k, e in refused_k:
+                    partial.append((r["n"], k, e))
             else:
                 failed.append((r["n"], err))
     open(os.path.join(outdir, "registry.txt"), "w").write("".join(l + "\n" for l in lines))
     json.dump([{"n": n, "error": e} for n, e in failed], open(os.path.join(outdir, "refused.json"), "w"), indent=1)
+    json.dump([{"n": n, "kernel": k, "error": e} for n, k, e in partial], open(os.path.join(outdir, "refused_kernels.json"), "w"), indent=1)
+    if partial:
+        print(f"kernels refused inside built modules: {len(partial)} (refused_kernels.json; a lookup fails loudly)")
     print(f"registry: {len(lines)} modules; refused: {len(failed)} (all reasons: refused.json)")
     for n, e in failed[:20]:
         print(f"  fb{n}: {e}")

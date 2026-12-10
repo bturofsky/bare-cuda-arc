@@ -182,8 +182,12 @@ EXPORT CUresult cuDeviceGetAttribute(int *v, int attrib, CUdevice d) {
     case 9: *v = (int)di.const_buf; return CUDA_SUCCESS;                         /* TOTAL_CONSTANT_MEMORY */
     case 12: case 82: *v = 65536; return CUDA_SUCCESS;                          /* registers per block / per MP */
     case 13: *v = (int)di.clock_mhz * 1000; return CUDA_SUCCESS;                 /* kHz */
-    case 19: *v = di.unified ? 1 : 0; return CUDA_SUCCESS;                       /* INTEGRATED */
-    case 20: case 83: case 89: *v = 0; return CUDA_SUCCESS;                      /* map host memory / managed / concurrent managed: not offered */
+    case 18: *v = di.unified ? 1 : 0; return CUDA_SUCCESS;                       /* INTEGRATED (measured: cudaDevAttrIntegrated = 18) */
+    case 19: case 83: case 89: case 91: *v = 0; return CUDA_SUCCESS;            /* map host memory / managed / concurrent managed /
+                                                                                    host pointer for registered memory: not offered */
+    case 20: *v = 0; return CUDA_SUCCESS;                                        /* COMPUTE_MODE: default */
+    case 95: *v = 0; return CUDA_SUCCESS;                                        /* COOPERATIVE_LAUNCH: no (llama.cpp CUDA_CHECKs this at
+                                                                                    init and then uses its non-cooperative paths) */
     case 31: *v = 1; return CUDA_SUCCESS;                                        /* CONCURRENT_KERNELS (in-order queues per stream) */
     case 33: case 34: case 50: *v = 0; return CUDA_SUCCESS;                      /* PCI bus / device / domain */
     case 39: *v = (int)di.max_wg * 2; return CUDA_SUCCESS;                       /* threads per MP */
@@ -378,6 +382,11 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
   const char *s = strstr(m->sigs, key);
   if (!s) return CUDA_ERROR_NOT_FOUND;
   s += strlen(key);
+  if (*s == '!') {                         /* registry: this kernel was refused at build time (`name=!reason`): loud here */
+    const char *e = s + 1; while (*e && *e != ' ' && *e != '\n') e++;
+    fprintf(stderr, "libcuda_arc: kernel %s was refused at build time (%.*s); it cannot run\n", name, (int)(e - s - 1), s + 1);
+    return CUDA_ERROR_NOT_SUPPORTED;
+  }
   void *k = B->kernel_create(m->p, name);
   if (!k) return CUDA_ERROR_NOT_FOUND;
   struct CUfunc_st *f = calloc(1, sizeof *f);

@@ -717,3 +717,29 @@ kernel, 70 printf sites, 140 symbol moves) — all 70 FNV-1a format ids, compute
 appear in the IR; RED: the pre-fix translator refuses the same kernel with exactly llama.cpp's error. Printf corpus still
 byte-identical to NVIDIA. **llama.cpp: 134 of 136 modules with kernels translate completely** (refused only: pool2d's
 fp64 reciprocal, the cooperative grid-sync softmax). Harness 79/79.
+
+## 32. 2026-12-10 — milestone 7: fp64 subset without fp64 hardware; per-kernel refusal; llama.cpp 136/136 modules
+
+* **fp64 without fp64 hardware** (llama.cpp pool2d's average divisor: `cvt.rn.f64.s32 -> rcp.rn.f64 -> cvt.rn.ftz.f32.f64`).
+  f64 registers carry raw IEEE bits in i64; three exact integer helpers emitted once per module: int32 -> f64; f64 -> f32
+  (round to nearest even, subnormals, `.ftz` flushes subnormal results, NaN -> sign | 0x7fc00000 | top payload — MEASURED
+  on the RTX 8000, it differs from f32 arithmetic's 0x7fffffff); rcp.rn.f64 (restoring long division to 56 bits + sticky,
+  round to nearest even, denormal inputs and results, +-0 -> +-inf, +-inf -> +-0, NaN -> input quieted, MEASURED). Any
+  other fp64 arithmetic stays refused (harness: `add.f64` -> exit 2, named). **Fixture m7: bitwise vs the RTX 8000** —
+  the pool2d idiom (with and without .ftz) over 131,072 integers incl. 0, INT_MIN, INT_MAX; rcp.rn.f64, f64->f32 (rn and
+  rn.ftz) and s32->f64 over 131,072 inputs: random bits, every exponent, denormals, powers of two, overflow/underflow
+  edges, NaN payloads. The SPIR-V carries no Float64 capability (it can load on the Iris Xe).
+* **Per-kernel refusal.** A kernel the translator refuses (a named unsupported feature) is left out of its module and the
+  registry lists it as `name=!reason`; looking it up fails with CUDA_ERROR_NOT_SUPPORTED and a stderr line naming the
+  reason; the module's other kernels load. (Previously one such kernel made its whole module unloadable — the softmax
+  module would have taken every softmax kernel with it.) A module whose kernels all fail, or any build failure, still gets
+  no registry line.
+* **Device attributes** llama.cpp reads at init (measured enum values, CUDA 12.8): 18 INTEGRATED (was wrongly served at
+  19), 19 CAN_MAP_HOST_MEMORY = 0, 20 COMPUTE_MODE = 0, 91 host pointer for registered memory = 0, **95 COOPERATIVE_LAUNCH
+  = 0** — llama.cpp `CUDA_CHECK`s this one at init, so the old "attribute not implemented" error would have aborted it;
+  with 0 it never launches the cooperative softmax (the one kernel still refused: `%envreg` grid sync).
+* **llama.cpp (`libggml-cuda.so.0.15.3`): all 136 modules that contain kernels translate** (3 modules contain no
+  kernels); 1 kernel refused inside its module (soft_max_f32_parallelize_cols, cooperative). Full registry with
+  precompiled Iris Xe binaries: building on bb23. Regressions after the driver change (bb23, Intel CPU runtime):
+  shim_suite PASS (section-12 hashes), rt_test identical to the RTX 8000, cublas_test PASS. Windows bundle rebuilt
+  (manifests last). Harness 81/81.

@@ -24,6 +24,28 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m7":
+        r = random.Random(31); n = 65536 * 2; g = (n // 256, 1)
+        ints = [((-1) ** k) * (k // 2 + 1) for k in range(131072)][:n]
+        for k, v in enumerate((0, -2147483648, 2147483647, 1, -1, 3, 7, 1 << 24, (1 << 24) + 1, 1000000007)):
+            ints[k * 97] = v
+        ints[200000 % n:] = ints[200000 % n:]
+        for k in range(n // 2, n):
+            ints[k] = r.randint(-2**31, 2**31 - 1) if k % 2 else ints[k]
+        bits = []
+        for k in range(n):
+            m = k % 6
+            if m == 0: bits.append(r.getrandbits(64))
+            elif m == 1: bits.append((r.getrandbits(1) << 63) | r.getrandbits(52))                     # denormals
+            elif m == 2: bits.append((r.getrandbits(1) << 63) | (r.randrange(1, 2047) << 52) | r.getrandbits(52))
+            elif m == 3: bits.append((r.getrandbits(1) << 63) | (r.randrange(1, 2047) << 52))          # powers of two
+            elif m == 4: bits.append((r.getrandbits(1) << 63) | (r.choice([1, 2, 3, 2044, 2045, 2046, 1023, 896, 897, 874, 873]) << 52) | r.getrandbits(52))
+            else: bits.append(r.choice([0, 1 << 63, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0x7ff0000000000001,
+                                        1, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff, 0x3ff0000000000000,
+                                        0x36a0000000000000, 0x36a0000000000001, 0x47efffffe0000000, 0x47efffffe0000001]))
+        return [("k_pool", [("out", 8 * n), ("in", struct.pack(f"<{n}i", *ints)), ("i32", n)], g, (256, 1), 0),
+                ("k_f64", [("out", 24 * n), ("in", struct.pack(f"<{n}Q", *bits)), ("in", struct.pack(f"<{n}i", *ints)), ("i32", n)],
+                 g, (256, 1), 0)]
     if SET == "m6":
         r = random.Random(29); n = 65536; g = (n // 256, 1)
         b2f = lambda u: struct.unpack("<f", struct.pack("<I", u & 0xffffffff))[0]

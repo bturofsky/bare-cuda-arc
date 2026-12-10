@@ -113,7 +113,7 @@ typedef struct {
   struct { char name[32]; const char *ty; } *named; int cnamed;
   int nnamed;
 
-  int uses_subgroups, uses_barrier, uses_fma, uses_h16cvt;
+  int uses_subgroups, uses_barrier, uses_fma, uses_h16cvt, uses_f64h;
 
   /* destination census: how often each register is written, and its immediate if written once by mov <imm> */
   struct { char name[32]; int writes; int has_imm; long long imm; } *defs; int cdefs;
@@ -611,6 +611,193 @@ static const char H16CVT_IR[] =
   "  %isn = icmp ugt i32 %a, 2139095040\n  %ovf = icmp uge i32 %a, 1199566848\n  %isnorm = icmp uge i32 %a, 947912704\n"
   "  %v1 = select i1 %isnorm, i32 %nrm, i32 %sub\n  %v2 = select i1 %ovf, i32 31744, i32 %v1\n  %v3 = or i32 %v2, %s\n"
   "  %v4 = select i1 %isn, i32 32767, i32 %v3\n  %r = trunc i32 %v4 to i16\n  ret i16 %r\n}\n";
+/* exact fp64 subset WITHOUT fp64 hardware (Iris Xe has none): f64 registers carry raw IEEE bits in i64. int32 -> f64,
+   f64 -> f32 (RNE; NaN -> sign | 0x7fc00000 | top payload bits, measured), rcp.rn.f64 (NaN: input quieted, sign+payload kept, measured; restoring long division to 56 bits + sticky, RNE, denormal inputs
+   and results, +-0 -> +-inf, +-inf -> +-0). llama.cpp pool2d: cvt.rn.f64.s32 -> rcp.rn.f64 -> cvt.rn.ftz.f32.f64. */
+static const char F64_IR[] =
+  "define internal spir_func i64 @bca_s32_to_f64(i32 %x) {\n"
+  "entry:\n"
+  "  %neg = icmp slt i32 %x, 0\n"
+  "  %nx = sub i32 0, %x\n"
+  "  %a32 = select i1 %neg, i32 %nx, i32 %x\n"
+  "  %a = zext i32 %a32 to i64\n"
+  "  %lz = call i64 @llvm.ctlz.i64(i64 %a, i1 false)\n"
+  "  %m0 = shl i64 %a, %lz\n"
+  "  %m1 = lshr i64 %m0, 11\n"
+  "  %m = and i64 %m1, 4503599627370495\n"
+  "  %e = sub i64 1086, %lz\n"
+  "  %el = shl i64 %e, 52\n"
+  "  %v0 = or i64 %el, %m\n"
+  "  %sg = select i1 %neg, i64 -9223372036854775808, i64 0\n"
+  "  %v1 = or i64 %v0, %sg\n"
+  "  %z = icmp eq i32 %x, 0\n"
+  "  %r = select i1 %z, i64 0, i64 %v1\n"
+  "  ret i64 %r\n"
+  "}\n"
+  "define internal spir_func i32 @bca_f64_to_f32(i64 %u) {\n"
+  "entry:\n"
+  "  %s0 = lshr i64 %u, 32\n"
+  "  %s1 = trunc i64 %s0 to i32\n"
+  "  %s = and i32 %s1, -2147483648\n"
+  "  %e0 = lshr i64 %u, 52\n"
+  "  %e = and i64 %e0, 2047\n"
+  "  %m = and i64 %u, 4503599627370495\n"
+  "  %isnan0 = icmp eq i64 %e, 2047\n"
+  "  %mnz = icmp ne i64 %m, 0\n"
+  "  %isnan = and i1 %isnan0, %mnz\n"
+  "  %isinf = and i1 %isnan0, true\n"
+  "  %E = sub i64 %e, 896\n"
+  "  %norm = icmp sge i64 %E, 1\n"
+  "  %El = shl i64 %E, 23\n"
+  "  %mh = lshr i64 %m, 29\n"
+  "  %b0 = or i64 %El, %mh\n"
+  "  %rem = and i64 %m, 536870911\n"
+  "  %gt = icmp ugt i64 %rem, 268435456\n"
+  "  %eq = icmp eq i64 %rem, 268435456\n"
+  "  %o0 = and i64 %b0, 1\n"
+  "  %od = icmp ne i64 %o0, 0\n"
+  "  %ti = and i1 %eq, %od\n"
+  "  %up = or i1 %gt, %ti\n"
+  "  %upi = zext i1 %up to i64\n"
+  "  %nr = add i64 %b0, %upi\n"
+  "  %big = icmp uge i64 %nr, 2139095040\n"
+  "  %nr2 = select i1 %big, i64 2139095040, i64 %nr\n"
+  "  %M = or i64 %m, 4503599627370496\n"
+  "  %sh0 = sub i64 30, %E\n"
+  "  %shbig = icmp ugt i64 %sh0, 63\n"
+  "  %sh = select i1 %shbig, i64 63, i64 %sh0\n"
+  "  %q = lshr i64 %M, %sh\n"
+  "  %one = shl i64 1, %sh\n"
+  "  %msk = sub i64 %one, 1\n"
+  "  %r2 = and i64 %M, %msk\n"
+  "  %hf = lshr i64 %one, 1\n"
+  "  %sg = icmp ugt i64 %r2, %hf\n"
+  "  %se = icmp eq i64 %r2, %hf\n"
+  "  %q0 = and i64 %q, 1\n"
+  "  %qo = icmp ne i64 %q0, 0\n"
+  "  %st = and i1 %se, %qo\n"
+  "  %su = or i1 %sg, %st\n"
+  "  %sui = zext i1 %su to i64\n"
+  "  %sb0 = add i64 %q, %sui\n"
+  "  %sb = select i1 %shbig, i64 0, i64 %sb0\n"
+  "  %ez = icmp eq i64 %e, 0\n"
+  "  %sb2 = select i1 %ez, i64 0, i64 %sb\n"
+  "  %v0 = select i1 %norm, i64 %nr2, i64 %sb2\n"
+  "  %v1 = select i1 %isinf, i64 2139095040, i64 %v0\n"
+  "  %v = trunc i64 %v1 to i32\n"
+  "  %vs = or i32 %v, %s\n"
+  "  %nq0 = trunc i64 %mh to i32\n"
+  "  %nq1 = or i32 %nq0, 2143289344\n"
+  "  %nq = or i32 %nq1, %s\n"
+  "  %r = select i1 %isnan, i32 %nq, i32 %vs\n"
+  "  ret i32 %r\n"
+  "}\n"
+  "define internal spir_func i64 @bca_rcp_f64(i64 %u) {\n"
+  "entry:\n"
+  "  %sg = and i64 %u, -9223372036854775808\n"
+  "  %e0 = lshr i64 %u, 52\n"
+  "  %e = and i64 %e0, 2047\n"
+  "  %m = and i64 %u, 4503599627370495\n"
+  "  %ismax = icmp eq i64 %e, 2047\n"
+  "  %mnz = icmp ne i64 %m, 0\n"
+  "  %isnan = and i1 %ismax, %mnz\n"
+  "  %mz = icmp eq i64 %m, 0\n"
+  "  %isinf = and i1 %ismax, %mz\n"
+  "  %ez = icmp eq i64 %e, 0\n"
+  "  %iszero = and i1 %ez, %mz\n"
+  "  %lz = call i64 @llvm.ctlz.i64(i64 %m, i1 false)\n"
+  "  %k = sub i64 %lz, 11\n"
+  "  %md = shl i64 %m, %k\n"
+  "  %Mn = or i64 %m, 4503599627370496\n"
+  "  %M = select i1 %ez, i64 %md, i64 %Mn\n"
+  "  %E2n = sub i64 %e, 1023\n"
+  "  %E2d = sub i64 -1022, %k\n"
+  "  %E2 = select i1 %ez, i64 %E2d, i64 %E2n\n"
+  "  %pow2 = icmp eq i64 %M, 4503599627370496\n"
+  "  br label %loop\n"
+  "loop:\n"
+  "  %i = phi i64 [ 0, %entry ], [ %i1, %loop ]\n"
+  "  %R = phi i64 [ 4503599627370496, %entry ], [ %R2, %loop ]\n"
+  "  %Q = phi i64 [ 0, %entry ], [ %Q2, %loop ]\n"
+  "  %Rs = shl i64 %R, 1\n"
+  "  %ge = icmp uge i64 %Rs, %M\n"
+  "  %Rm = sub i64 %Rs, %M\n"
+  "  %R2 = select i1 %ge, i64 %Rm, i64 %Rs\n"
+  "  %bit = zext i1 %ge to i64\n"
+  "  %Qs = shl i64 %Q, 1\n"
+  "  %Q2 = or i64 %Qs, %bit\n"
+  "  %i1 = add i64 %i, 1\n"
+  "  %done = icmp eq i64 %i1, 56\n"
+  "  br i1 %done, label %fin, label %loop\n"
+  "fin:\n"
+  "  %sticky = icmp ne i64 %R2, 0\n"
+  "  %be = sub i64 1022, %E2\n"
+  "  %bepos = icmp sgt i64 %be, 0\n"
+  "  %mq = lshr i64 %Q2, 3\n"
+  "  %g = and i64 %Q2, 4\n"
+  "  %gb = icmp ne i64 %g, 0\n"
+  "  %lo = and i64 %Q2, 3\n"
+  "  %lonz = icmp ne i64 %lo, 0\n"
+  "  %l0 = and i64 %mq, 1\n"
+  "  %lodd = icmp ne i64 %l0, 0\n"
+  "  %rs = or i1 %lonz, %sticky\n"
+  "  %rso = or i1 %rs, %lodd\n"
+  "  %up = and i1 %gb, %rso\n"
+  "  %upi = zext i1 %up to i64\n"
+  "  %mr = add i64 %mq, %upi\n"
+  "  %carry = icmp eq i64 %mr, 9007199254740992\n"
+  "  %mr2 = select i1 %carry, i64 4503599627370496, i64 %mr\n"
+  "  %be2 = select i1 %carry, i64 1, i64 0\n"
+  "  %bef = add i64 %be, %be2\n"
+  "  %mfrac = and i64 %mr2, 4503599627370495\n"
+  "  %bel = shl i64 %bef, 52\n"
+  "  %nrm = or i64 %bel, %mfrac\n"
+  "  %ovf = icmp sge i64 %bef, 2047\n"
+  "  %nrm2 = select i1 %ovf, i64 9218868437227405312, i64 %nrm\n"
+  "  %dsh0 = sub i64 4, %be\n"
+  "  %dbig = icmp ugt i64 %dsh0, 63\n"
+  "  %dsh = select i1 %dbig, i64 63, i64 %dsh0\n"
+  "  %dq = lshr i64 %Q2, %dsh\n"
+  "  %done1 = shl i64 1, %dsh\n"
+  "  %dmsk = sub i64 %done1, 1\n"
+  "  %drem = and i64 %Q2, %dmsk\n"
+  "  %dhf = lshr i64 %done1, 1\n"
+  "  %dgt = icmp ugt i64 %drem, %dhf\n"
+  "  %deq = icmp eq i64 %drem, %dhf\n"
+  "  %dexact = xor i1 %sticky, true\n"
+  "  %deq2 = and i1 %deq, %dexact\n"
+  "  %deqs = and i1 %deq, %sticky\n"
+  "  %dq0 = and i64 %dq, 1\n"
+  "  %dqo = icmp ne i64 %dq0, 0\n"
+  "  %dti = and i1 %deq2, %dqo\n"
+  "  %dup0 = or i1 %dgt, %deqs\n"
+  "  %dup = or i1 %dup0, %dti\n"
+  "  %dupi = zext i1 %dup to i64\n"
+  "  %dsub0 = add i64 %dq, %dupi\n"
+  "  %dsub = select i1 %dbig, i64 0, i64 %dsub0\n"
+  "  %v0 = select i1 %bepos, i64 %nrm2, i64 %dsub\n"
+  "  %pbe = sub i64 1023, %E2\n"
+  "  %ppos = icmp sgt i64 %pbe, 0\n"
+  "  %povf = icmp sge i64 %pbe, 2047\n"
+  "  %pnrm0 = shl i64 %pbe, 52\n"
+  "  %pnrm = select i1 %povf, i64 9218868437227405312, i64 %pnrm0\n"
+  "  %psh = add i64 %pbe, 51\n"
+  "  %pneg = icmp slt i64 %psh, 0\n"
+  "  %psh2 = select i1 %pneg, i64 0, i64 %psh\n"
+  "  %psub0 = shl i64 1, %psh2\n"
+  "  %psub = select i1 %pneg, i64 0, i64 %psub0\n"
+  "  %pv = select i1 %ppos, i64 %pnrm, i64 %psub\n"
+  "  %v1 = select i1 %pow2, i64 %pv, i64 %v0\n"
+  "  %v2 = or i64 %v1, %sg\n"
+  "  %zr = or i64 %sg, 9218868437227405312\n"
+  "  %v3 = select i1 %iszero, i64 %zr, i64 %v2\n"
+  "  %v4 = select i1 %isinf, i64 %sg, i64 %v3\n"
+  "  %qn = or i64 %u, 2251799813685248\n"
+  "  %v5 = select i1 %isnan, i64 %qn, i64 %v4\n"
+  "  ret i64 %v5\n"
+  "}\n"
+  "\n"
+  ;
 /* half (low/high 16 bits of an i32) -> float */
 static int tc_h2f(ctx *c, int v32, int hi) {
   int s = hi ? tc_opi(c, "lshr", v32, 16) : v32;
@@ -995,6 +1182,27 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
           !strcmp(parts[k], "rni") || !strcmp(parts[k], "rzi") || !strcmp(parts[k], "rmi") || !strcmp(parts[k], "rpi")) rnd = parts[k];
       else { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }   /* .ftz/.sat: not yet */
     }
+    if (!strcmp(ds, "f64") && !strcmp(ss, "s32") && (!rnd || !strcmp(rnd, "rn"))) {   /* int32 -> f64, exact */
+      int x = get_val(c, o2, "i32"); CK(x);
+      int r = c->tmp++; c->uses_f64h = 1; c->uses_intr |= 1u << 9;
+      sb_put(&c->out, "  %%t%d = call spir_func i64 @bca_s32_to_f64(i32 %%t%d)\n", r, x);
+      CK(put_val(c, o1, "i64", r));
+      return 0;
+    }
+    if (!strcmp(ds, "f32") && !strcmp(ss, "f64") && (!rnd || !strcmp(rnd, "rn"))) {   /* f64 -> f32 (RNE; .ftz flushes) */
+      int x = get_val(c, o2, "i64"); CK(x);
+      int r = c->tmp++; c->uses_f64h = 1; c->uses_intr |= 1u << 9;
+      sb_put(&c->out, "  %%t%d = call spir_func i32 @bca_f64_to_f32(i64 %%t%d)\n", r, x);
+      if (c->ftz) {                                          /* subnormal result -> sign-preserving zero */
+        int e = c->tmp++, z = c->tmp++, sg = c->tmp++, f = c->tmp++;
+        sb_put(&c->out, "  %%t%d = and i32 %%t%d, 2139095040\n  %%t%d = icmp eq i32 %%t%d, 0\n  %%t%d = and i32 %%t%d, -2147483648\n"
+               "  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n", e, r, z, e, sg, r, f, z, sg, r);
+        r = f;
+      }
+      int fl = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", fl, r);
+      CK(put_val(c, o1, "float", fl));
+      return 0;
+    }
     if (!strcmp(ds, "f64") || !strcmp(ss, "f64")) {
       if (strcmp(ds, "f64") || strcmp(ss, "f32") || rnd) {
         snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s (fp64 arithmetic; target has no fp64)", op); return 2;
@@ -1160,6 +1368,13 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       CK(put_val(c, o1, "float", r));
       return 0;
     }
+  }
+  if (!strcmp(op, "rcp.rn.f64")) {                    /* exact, in integer code (see F64_IR) */
+    int x = get_val(c, o2, "i64"); CK(x);
+    int r = c->tmp++; c->uses_f64h = 1; c->uses_intr |= 1u << 9;
+    sb_put(&c->out, "  %%t%d = call spir_func i64 @bca_rcp_f64(i64 %%t%d)\n", r, x);
+    CK(put_val(c, o1, "i64", r));
+    return 0;
   }
   if (!strcmp(op, "rcp.rn.f32")) {
     int x = get_val(c, o2, "float"); CK(x);
@@ -2519,6 +2734,7 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
   if (c.gdefs.buf) { sb_put(&hdr, "%s", c.gdefs.buf); free(c.gdefs.buf); c.gdefs.buf = NULL; }
   if (c.helpers.buf) { sb_put(&hdr, "%s", c.helpers.buf); free(c.helpers.buf); c.helpers.buf = NULL; }
   if (c.uses_h16cvt) sb_put(&hdr, "%s", H16CVT_IR);
+  if (c.uses_f64h) sb_put(&hdr, "%s", F64_IR);
   sb_put(&hdr, "\n");
   /* splice: header + body (with the kernel metadata attachment filled in) */
   {

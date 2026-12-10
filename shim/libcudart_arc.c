@@ -308,7 +308,7 @@ EXPORT cudaError_t cudaGetDeviceProperties_v2(void *prop, int d) {
   PUT(360, int, 7); PUT(364, int, 5);                                           /* major.minor = 7.5 (sm_75 PTX) */
   PUT(368, size_t, 512);                                                        /* textureAlignment */
   PUT(388, int, attr_or(16, 1));                                                /* multiProcessorCount */
-  PUT(396, int, attr_or(19, 0));                                                /* integrated */
+  PUT(396, int, attr_or(18, 0));                                                /* integrated (attribute 18) */
   PUT(576, int, 1);                                                             /* concurrentKernels */
   PUT(624, int, attr_or(39, 1024));                                             /* maxThreadsPerMultiProcessor */
   PUT(640, size_t, attr_or(81, 0));                                             /* sharedMemPerMultiprocessor */
