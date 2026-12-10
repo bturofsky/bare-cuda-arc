@@ -69,7 +69,7 @@ static void sb_put(sbuf *b, const char *fmt, ...) {
 typedef struct {
   sbuf out;
   int tmp; /* SSA temp counter */
-  char fail[160];
+  char fail[1024];
 
   struct { char name[128]; int is_ptr; char ptype; } params[MAX_PARAMS];
   int nparams;
@@ -826,7 +826,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
         while (*sp && *sp != ' ' && *sp != '\t' && (size_t)(w - pred) < sizeof pred - 1) *w++ = *sp++;
         *w = 0;
         while (*sp == ' ' || *sp == '\t') sp++;
-        if (pred[0] != '%' || !*sp) { snprintf(c.fail, 160, "bad predicated stmt: %s", s); rc = 2; break; }
+        if (pred[0] != '%' || !*sp) { snprintf(c.fail, sizeof(c.fail), "bad predicated stmt: %s", s); rc = 2; break; }
         pred_reg = 1;
         s = sp;
         if (!strncmp(s, "bra", 3) && (s[3] == ' ' || s[3] == '\t' || !strncmp(s + 3, ".uni", 4))) {
