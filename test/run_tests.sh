@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_tests.sh â€” the v0 acceptance harness for Bare CUDA Arc.
+# run_tests.sh — the v0 acceptance harness for Bare CUDA Arc.
 # Structured PASS/FAIL runner, non-zero exit on any failure. Same discipline
 # as the Bare CUDA Metal / ROCm siblings: nothing passes by intention.
 set -uo pipefail
@@ -135,7 +135,7 @@ rc=$?
 grep -c "PASS" build/negarc.txt | head -1 | sed 's/^/    passed cases: /'
 [ $rc -eq 0 ] && ok "all hostile inputs produce the named hard-fail contract" || bad "negative inventory failed"
 
-hr "ISA cache â€” the sanctioned thin path (F4/A2)"
+hr "ISA cache — the sanctioned thin path (F4/A2)"
 make --no-print-directory tools/isa_cache.bin > /dev/null 2>&1
 check "isa_cache builds warning-free" $?
 out=$(./tools/isa_cache.bin 2>&1); rc=$?
@@ -168,7 +168,8 @@ assert all(hashlib.sha256(open("hw/suites/" + f, "rb").read()).hexdigest() == v[
 PY
 [ "$(spirv-dis hw/suites/multi.spv | grep -c OpEntryPoint)" = 2 ] && ok "multi.spv: two kernels in ONE module" || bad "multi.spv entry points"
 spirv-dis hw/suites/warpSum.spv | grep -q "SubgroupSize 32" && spirv-dis hw/suites/warpSum.spv | grep -q SubgroupShuffleINTEL && ok "shuffle kernels pin sub-group size 32 (one CUDA warp) + SubgroupShuffleINTEL" || bad "shuffle kernel sub-group contract"
-spirv-dis hw/suites/blockSum.spv | grep -q "OpControlBarrier" && spirv-dis hw/suites/blockSum.spv | grep -q "Workgroup" && ok "blockSum: workgroup barrier + Workgroup (shared) storage" || bad "blockSum barrier/shared"
+spirv-dis hw/suites/blockSum.spv > build/blockSum.spvasm 2>/dev/null
+grep -q "OpControlBarrier" build/blockSum.spvasm && grep -q "Workgroup" build/blockSum.spvasm && ok "blockSum: workgroup barrier + Workgroup (shared) storage" || bad "blockSum barrier/shared"
 python3 - <<'PY' && ok "cl_suites verdict helper counts every mismatch" || bad "cl_suites verdict helper"
 import sys; sys.path.insert(0, "tools"); import cl_suites as S
 assert S.bad([1.0, 2.0], [1.0, 2.0]) == 0 and S.bad([1.0, 3.0], [1.0, 2.0]) == 1 and S.bad([1.0], [1.0, 2.0]) == 1
@@ -192,7 +193,7 @@ PY
 if echo '#include <CL/cl.h>' | ${CC:-cc} -E -x c - >/dev/null 2>&1 && echo 'int main(void){return 0;}' | ${CC:-cc} -x c - -o build/cltest -l:libOpenCL.so.1 >/dev/null 2>&1; then
   make -s shim >/dev/null 2>&1 && ok "libcuda_arc builds -Werror as libcuda.so.1" || bad "libcuda_arc build"
 else
-  ok "libcuda_arc build skipped here (no OpenCL 3.0 headers/ICD loader on this host â€” built on the Linux host)"
+  ok "libcuda_arc build skipped here (no OpenCL 3.0 headers/ICD loader on this host — built on the Linux host)"
 fi
 python3 - <<'PY' && ok "recorded same-binary A/B: NVIDIA libcuda and libcuda_arc print identical output hashes, both PASS (evidence/)" || bad "recorded shim A/B"
 t = open("evidence/shim_same_binary_20261210.txt").read()
@@ -203,7 +204,7 @@ PY
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"
 if [ "$FAIL" -eq 0 ]; then
-  printf '  \033[32mV0 GATE: ALL GREEN â€” SPIR-V AOT lane verified end-to-end\033[0m\n'
+  printf '  \033[32mV0 GATE: ALL GREEN — SPIR-V AOT lane verified end-to-end\033[0m\n'
   exit 0
 fi
 printf '  \033[31mV0 GATE: FAILURES ABOVE\033[0m\n'
