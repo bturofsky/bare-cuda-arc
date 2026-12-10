@@ -21,6 +21,7 @@ f = lambda n: {"bytes": os.path.getsize(os.path.join(d, n)),
 m = {"compiler": cc,
      "files": {"nvcuda.dll": dict(f("nvcuda.dll"), provenance="shim/libcuda_arc.c, OpenCL.dll loaded at run time",
                                   exports=exports),
+               "cudart64_12.dll": dict(f("cudart64_12.dll"), provenance="shim/libcudart_arc.c (our CUDA runtime API), imports nvcuda.dll"),
                "shim_suite.exe": dict(f("shim_suite.exe"), provenance="test/shim_suite.c against NVIDIA cuda.h, linked to nvcuda.dll",
                                       imports=imports)}}
 json.dump(m, open(os.path.join(d, "MANIFEST.json"), "w"), indent=1)

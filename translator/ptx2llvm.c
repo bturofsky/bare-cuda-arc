@@ -2118,6 +2118,19 @@ static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *
 
   /* ---- the kernel body is generated first; the module header (declarations of exactly the builtins
      used, the pooled __shared__ allocation) is assembled after the walk ---- */
+  /* launch ABI for the host runtime (libcuda_arc / libcudart_arc), as an IR comment so it never reaches the SPIR-V:
+     `; bca-abi KERNEL P1,P2,...|ntid[,dyn][,abort]` with Pk = q (64-bit .u64/.s64/.b64, declared as a global pointer:
+     address or integer), v<SIZE>a<ALIGN> (struct by value, raw bytes), s<BYTES> (scalar); then the hidden arguments
+     in order: _ntid_x (u32 blockDim.x), the dynamic-shared __local block, the abort/printf buffer. */
+  sb_put(&c.out, "; bca-abi %s ", kernel_name);
+  for (int i = 0; i < c.nparams; i++) {
+    const char *lt = c.params[i].lty ? c.params[i].lty : "";
+    int sz = !strcmp(lt, "i8") ? 1 : (!strcmp(lt, "i16") || !strcmp(lt, "half")) ? 2 : (!strcmp(lt, "double") || !strcmp(lt, "i64")) ? 8 : 4;
+    if (c.params[i].byval) sb_put(&c.out, "%sv%da%d", i ? "," : "", c.params[i].size, c.params[i].align);
+    else if (c.params[i].is_ptr) sb_put(&c.out, "%sq", i ? "," : "");
+    else sb_put(&c.out, "%ss%d", i ? "," : "", sz);
+  }
+  sb_put(&c.out, "%s|ntid%s%s\n", c.nparams ? "" : "-", c.uses_dyn ? ",dyn" : "", c.uses_abort ? ",abort" : "");
   sb_put(&c.out, "define spir_kernel void @%s(", kernel_name);
   for (int i = 0; i < c.nparams; i++) {
     if (c.params[i].byval) {

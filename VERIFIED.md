@@ -550,3 +550,40 @@ Iris Xe GPU proof is section 17 (13/13 suites + A/B 12/12 at 971715e / de726db).
 mma/ldmatrix helpers) needs a 32-wide sub-group; every such kernel already declares `SubgroupSize 32` in its SPIR-V
 (checked: hw/m4/k_mma_s8.spv), so a width the GPU cannot honour should fail the build, not return wrong data.
 GPU-run handoff: docs/HANDOFF_IRISXE_GPU_GATE_20261210.md.
+
+## 27. 2026-12-10 — runtime layer R1: our own libcudart (CUDA runtime API) over an upgraded libcuda_arc
+
+**What llama.cpp needs (measured, not assumed):** `libggml-cuda.so.0.15.3` on bb23 imports **81** CUDA symbols
+(`evidence/rt1/ggml_cuda_imports_libggml-cuda-0.15.3.txt`): 60 runtime (`cuda*`, `__cuda*`, versioned
+`@libcudart.so.12`), 12 cuBLAS (`@libcublas.so.12`; 7 compute: Sgemm, SgemmBatched, SgemmStridedBatched, GemmEx,
+GemmBatchedEx, GemmStridedBatchedEx, StrsmBatched), 9 driver (3 basics + 8 virtual-memory calls for its pool).
+
+**Built (our code only, no NVIDIA binaries):**
+* `shim/libcudart_arc.c` -> `libcudart.so.12` (version node `libcudart.so.12`) and `cudart64_12.dll`: registration
+  (`__cudaRegisterFatBinary/Function/Var`, push/pop call configuration, lazy module load), memory, streams, events,
+  device queries, function attributes, occupancy, errors. **All 60 runtime imports defined.** Refused by name:
+  managed and mapped memory, cooperative launches, stream capture / graphs, 3-D peer copies.
+* `shim/libcuda_arc.c`: a general launch path driven by the translator's `; bca-abi` line (registry v2: 3-D grids,
+  by-value structs, 64-bit scalars, dynamic shared memory, the hidden trap/printf buffer checked at synchronisation);
+  device attributes llama.cpp branches on (compute capability **7.5**, which makes llama.cpp skip CUDA graphs;
+  virtual memory management **0**, which selects its plain pool); VMM calls present but refused; registry lines of
+  any length; stream-wait-event, async copies/memset, memory info. Legacy registry lines keep the old 1-D launch.
+* `tools/fatbin_registry.py`: fatbins in an ELF -> PTX -> one SPIR-V per module, keyed by the sha256 of the exact
+  fatbin bytes the program registers. nvcc compresses PTX entries by default; for those the PTX comes from NVIDIA's
+  `cuobjdump -xptx` (bb23, build time) and is accepted only if its length + 1 equals the entry's recorded
+  uncompressed size. A module with any refused kernel gets no registry line (fails at load, never partially).
+
+**Result:** `cuda/rt_test.cu` — an ordinary runtime program (nvcc 12.8, `-cudart shared`; `<<<>>>` 1-D / 2-D grid /
+3-D block, a 24-byte struct by value, int64 scalars, dynamic shared memory, two streams joined by an event, pinned
+and pageable async copies, memset, a 2-D copy, device properties, a device trap) — the SAME executable
+(sha256 `2018be3e…`) ran on the Quadro RTX 8000 with NVIDIA's libcudart and on Intel's OpenCL CPU runtime with
+`libcudart_arc` + `libcuda_arc` (only the loader path differed): **all 11 output lines identical except the device
+name** (`evidence/rt1/rt_test_{rtx8000,intel_cpu_runtime}_20261210.txt`), including the trap reported as an error.
+Red controls: no registry -> the first launch fails (801); a registry giving `k_scale`'s struct as 16 bytes instead
+of 24 -> `arg 2 (v16) rejected`, the program stops at its error check. Regression: `test/shim_suite.c` through the
+upgraded `libcuda.so.1` -> the same five hashes as section 12, PASS, refusals intact. Windows: `nvcuda.dll`
+(50 `cu*` exports) and `cudart64_12.dll` cross-compile `-Werror`; every runtime import is exported.
+
+**Not proven yet:** (1) the Iris Xe GPU — this ran on Intel's CPU runtime; the Windows GPU run needs a Windows test
+program (a Linux ELF cannot run there), next; (2) 64-bit scalars ride `clSetKernelArgSVMPointer` with a non-address
+value — accepted by Intel's CPU runtime, unverified on the GPU driver; (3) cuBLAS (R2) and llama.cpp end to end.

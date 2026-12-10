@@ -2,8 +2,8 @@
  "compiler": "x86_64-w64-mingw32-gcc (GCC) 13-win32",
  "files": {
   "nvcuda.dll": {
-   "bytes": 433724,
-   "sha256": "9c967992729190849414bff38e5ae56c0f6245981dae69389aeffb777ec8523c",
+   "bytes": 442502,
+   "sha256": "ee667bdb4ec3f4ca735e59d0aa4214175af31bccef4925d7e950c1548cd128a1",
    "provenance": "shim/libcuda_arc.c, OpenCL.dll loaded at run time",
    "exports": [
     "cuCtxCreate_v2",
@@ -29,25 +29,43 @@
     "cuGetErrorString",
     "cuInit",
     "cuLaunchKernel",
+    "cuMemAddressFree",
+    "cuMemAddressReserve",
     "cuMemAlloc_v2",
+    "cuMemcpy",
+    "cuMemcpyAsync",
     "cuMemcpyDtoD_v2",
     "cuMemcpyDtoH_v2",
     "cuMemcpyHtoD_v2",
+    "cuMemCreate",
     "cuMemFree_v2",
+    "cuMemGetAllocationGranularity",
+    "cuMemGetInfo_v2",
+    "cuMemMap",
+    "cuMemRelease",
+    "cuMemSetAccess",
     "cuMemsetD32_v2",
+    "cuMemsetD8Async",
     "cuMemsetD8_v2",
+    "cuMemUnmap",
     "cuModuleGetFunction",
     "cuModuleLoadData",
     "cuModuleLoadDataEx",
     "cuModuleUnload",
     "cuStreamCreate",
     "cuStreamDestroy_v2",
-    "cuStreamSynchronize"
+    "cuStreamSynchronize",
+    "cuStreamWaitEvent"
    ]
+  },
+  "cudart64_12.dll": {
+   "bytes": 248501,
+   "sha256": "62eb05279b6f60dd73071f9c2bf6d639294cc111d6c9f7ed22e80a591ecca883",
+   "provenance": "shim/libcudart_arc.c (our CUDA runtime API), imports nvcuda.dll"
   },
   "shim_suite.exe": {
    "bytes": 284725,
-   "sha256": "ecf494d736769c04edd86a0178c0d45cc524449ed33567697d06c788af7db64d",
+   "sha256": "51fce7c7161acdc7d04aa81f62a216f0fa9a68520f63590b68219cacda616f73",
    "provenance": "test/shim_suite.c against NVIDIA cuda.h, linked to nvcuda.dll",
    "imports": [
     "KERNEL32.dll",

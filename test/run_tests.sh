@@ -286,6 +286,26 @@ assert re.search(r"\.reg \.pred\s+%p<3>", body) and re.search(r"\{\s*\n\s*\.reg 
 ir = subprocess.run(["translator/ptx2llvm.bin", "fixtures/m5/m5_kernels.ptx", "k_barred"], capture_output=True, text=True).stdout
 assert "%slot.p1 = alloca" in ir and len(re.findall(r"%slot\.p1\$s\d+ = alloca", ir)) == 3, "scope pass did not give each scope its own %p1"
 PY
+python3 - <<'PY' && ok "runtime layer R1: nvcc runtime program == RTX 8000 output on Intel via libcudart_arc+libcuda_arc (11 lines, name aside); every llama.cpp CUDA import defined; translator ABI == registry" || bad "runtime layer R1"
+import json, re, subprocess
+nv = open("evidence/rt1/rt_test_rtx8000_20261210.txt").read().splitlines()
+it = open("evidence/rt1/rt_test_intel_cpu_runtime_20261210.txt").read().splitlines()
+drop = lambda L: [l for l in L if not l.startswith("device-name ")]
+assert len(nv) == 11 and drop(nv) == drop(it) and "Quadro RTX 8000" in nv[1] and "Bare CUDA Arc" in it[1], (nv, it)
+assert "trap-on error:1" in it and "cc=7.5" in it[2]
+imports = open("evidence/rt1/ggml_cuda_imports_libggml-cuda-0.15.3.txt").read().split()
+rt = set(re.findall(r"EXPORT\s+[\w\s\*]+?\b((?:cuda|__cuda)\w+)\s*\(", open("shim/libcudart_arc.c").read()))
+drv = set(re.findall(r"EXPORT\s+\w+\s+(cu[A-Z]\w*)\s*\(", open("shim/libcuda_arc.c").read()))
+miss = [s for s in imports if not s.startswith("cublas") and s not in rt | drv]
+assert len(imports) == 81 and not miss, miss
+reg = open("evidence/rt1/registry.txt").read().split()
+abis = {kv.split("=")[0]: kv.split("=", 1)[1] for kv in reg[2:]}
+for k, a in abis.items():
+    out = subprocess.run(["translator/ptx2llvm.bin", "fixtures/rt/rt_test_fb1.ptx", k], capture_output=True, text=True).stdout
+    line = next(l for l in out.splitlines() if l.startswith("; bca-abi "))
+    assert line == f"; bca-abi {k} {a}", (line, a)
+assert abis["_Z7k_scalePfPKf5Shapel"] == "q,q,v24a8,q|ntid" and abis["_Z8k_reducePfPKfi"].endswith("dyn") and abis["_Z6k_trapPii"].endswith("abort")
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"
@@ -314,13 +334,13 @@ d = json.load(open("evidence/suite1_l0_iris_xe_gpu_de726db_20261210.json"))
 assert d["verdict"].startswith("PASS") and "GPU" in d["verdict"] and d["pass_launch"]["mismatches"] == 0
 assert d["R3_truncated_spv"]["rejected"] and d["R3_truncated_spv"]["control_intact_accepted"] and d["R4_prefix_artifact"]["mismatches"] > 0
 PY
-python3 - <<'PY' && ok "Windows build: nvcuda.dll (37 exports, OpenCL loaded at run time) + shim_suite.exe linked to nvcuda.dll; MANIFEST sha256 matches" || bad "Windows shim bundle (hw/shim/win)"
+python3 - <<'PY' && ok "Windows build: nvcuda.dll (50 cu* exports, OpenCL loaded at run time) + cudart64_12.dll + shim_suite.exe linked to nvcuda.dll; MANIFEST sha256 matches" || bad "Windows shim bundle (hw/shim/win)"
 import hashlib, json, re
 m = json.load(open("hw/shim/win/MANIFEST.json"))["files"]
 assert all(hashlib.sha256(open("hw/shim/win/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m.items())
 ex = m["nvcuda.dll"]["exports"]
 src = set(re.findall(r"EXPORT\s+\w+\s+(cu\w+)\s*\(", open("shim/libcuda_arc.c").read()))
-assert len(src) >= 30 and len(ex) == 37 and src <= set(ex), sorted(src - set(ex))      # every exported entry point in the source is in the DLL
+assert len(src) >= 30 and len(ex) == 50 and src <= set(ex), sorted(src - set(ex))      # every exported entry point in the source is in the DLL
 assert "nvcuda.dll" in m["shim_suite.exe"]["imports"] and not any(i.lower().startswith("opencl") for i in m["shim_suite.exe"]["imports"])
 PY
 

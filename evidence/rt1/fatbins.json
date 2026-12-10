@@ -1,0 +1,22 @@
+{
+ "binary": "rt_test (nvcc 12.8, -cudart shared, compute_75 PTX + sm_75, from cuda/rt_test.cu)",
+ "fatbins": [
+  {
+   "n": 0,
+   "offset": 0,
+   "bytes": 952,
+   "sha256": "67fee90bde2c0339ebe4734abd94c4ade2d6b667268e93ddd542d48e0a05cb7c",
+   "ptx": null,
+   "error": "no PTX entry (SASS only)"
+  },
+  {
+   "n": 1,
+   "offset": 952,
+   "bytes": 13184,
+   "sha256": "2b66852508156f3e28d5691cf563f7ec1d1b09f7e4de91a77dede414dcc2239b",
+   "ptx": "fb1.ptx",
+   "arch": 75,
+   "source": "cuobjdump (size-checked)"
+  }
+ ]
+}
