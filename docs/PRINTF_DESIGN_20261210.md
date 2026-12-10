@@ -67,3 +67,14 @@ Corpus `cuda/pf_kernels.cu` -> `fixtures/pf/pf_kernels.ptx`; NVIDIA's own output
   subnormal widened to double (`9.99995e-41`), `%a` as `0x1.921fb6p+1` (trailing zeros trimmed), `%A` upper-case.
 * Multi-thread output (3 blocks x 4 threads) arrived block 0, 2, 1 — order across blocks is unspecified, so the
   multi-thread comparison is a sorted line set.
+
+## The `hh` quirk, characterised and NOT reproduced (decision 2026-12-10)
+
+Probes (`cuda/pf_probe_hh.cu`, RTX 8000): NVIDIA's device vprintf sizes `hh` conversions as 0 bytes, so the record is
+short; its host formatter then prints bytes of the call's own format string as argument data. Outputs:
+`A %hhd %x %x %x` -> `... 68252041` ("A %h"); `C %hhd %hhd %x %x` -> `... 68252043 20646868`; `L`/`M`/`N` show the
+reads past the copied bytes advancing through the format string with no consistent layout (8-byte strides, and in
+`N %hhd %hhd %lx %lx` even the 2nd `hhd` reads 17). This is an NVIDIA bug producing garbage; Bare CUDA Arc prints the
+values actually passed for `hh` formats (documented difference) and is byte-exact with NVIDIA for every other format.
+Host formatter `tools/bca_printf.py` reproduces NVIDIA on all captured non-`hh` lines (ints/longs/flags/width, `%f %e
+%g %G` incl. inf/-inf/nan/-0/float subnormals, `%a %A %.2a`, `%s` width/precision/empty, `%*d`, literal `%.*f`).
