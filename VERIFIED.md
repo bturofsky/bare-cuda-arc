@@ -474,3 +474,13 @@ tiles each, RTX 8000 vs Intel OpenCL CPU runtime):
 llama.cpp ggml-cuda: **5,625 of 7,112 kernels (79%), 52 modules complete** (`evidence/ggml_cuda_survey_m4_20261210.json`).
 Next: 203 large MMA kernels exceed the 4 MiB IR limit (shuffle expansion -> raise the limit or emit loops), f16x2
 arithmetic (521), bar.red.or.pred (384), module-symbol operands (295), add.rz (48).
+
+## 24. 2026-12-10 — correction: the 1.285x perf figure in section 22 was mis-attributed
+
+Section 22 attributed a perf-gate move (1.045x -> 1.285x) to NaN canonicalisation + the disabled LLVM vectorisers.
+Measured one factor at a time (bb23, Intel OpenCL CPU runtime, translated vs hand-written vectorAdd, median of 30,
+N = 16,777,216): canon on / vectorisers on 1.089x; on / off 1.078x; off / on 1.101x; off / off 1.091x. Neither
+change has a measurable cost; 1.285x was run-to-run noise on a shared machine (the same gate has read 1.045x,
+1.073x, 1.098x). Why the vectorisers stay off: LLVM's SLP vectoriser produced an `<11 x i32>` vector (SPIR-V allows
+2/3/4/8/16, llvm-spirv aborts) and, capped at width 4, a vector constant holding a global's address that llvm-spirv
+emits before its definition (spirv-val: "ID has not been defined") — two translator bugs, zero measured benefit.
