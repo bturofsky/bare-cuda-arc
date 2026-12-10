@@ -9,8 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_name,
-                          char *out, size_t out_cap, char *err, size_t err_cap);
+int translate_ptx_to_llvm_alloc(const char *ptx, size_t ptx_len, const char *kernel_name, char **out, size_t *out_len,
+                                char *err, size_t err_cap);
 
 int main(int argc, char **argv) {
   if (argc < 3) {
@@ -27,11 +27,11 @@ int main(int argc, char **argv) {
   fclose(f);
   ptx[sz] = 0;
 
-  char *out = malloc(4u << 20);
+  char *out = NULL; size_t out_len = 0;
   char err[256] = "";
-  int rc = translate_ptx_to_llvm(ptx, (size_t)sz, argv[2], out, 4u << 20, err, sizeof err);
+  int rc = translate_ptx_to_llvm_alloc(ptx, (size_t)sz, argv[2], &out, &out_len, err, sizeof err);
   if (rc == 0) {
-    fputs(out, stdout);
+    fwrite(out, 1, out_len, stdout);
   } else if (rc == 2) {
     fprintf(stderr, "ptx2llvm: honesty hard-fail: %s\n", err);
   } else {

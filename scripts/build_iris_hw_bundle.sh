@@ -7,6 +7,7 @@
 # Hardware-free; needs only the AOT toolchain (make doctor).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+make -s build/spv_interface >/dev/null
 SPIRV_MAX=${SPIRV_MAX:-$(awk -F= '/^TARGET_SPIRV_MAX/{gsub(/[ \\t]/,"",$2);print $2}' targets/iris-xe.mk)}   # single source: targets/iris-xe.mk
 export SPIRV_MAX
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
@@ -25,6 +26,7 @@ ${CC:-cc} -O2 -std=c11 -o "$T/ptx2llvm.bin" "$T/ptx2llvm.c" "$T/ptx2llvm_main.c"
 "$T/ptx2llvm.bin" fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > "$T/v.ll"
 "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/v.opt.ll" "$T/v.ll" 2>/dev/null
 llvm-spirv --spirv-max-version=$SPIRV_MAX "$T/v.opt.ll" -o hw/iris-xe/vectorAdd_prefix.spv
+build/spv_interface "hw/iris-xe/vectorAdd_prefix.spv" "hw/iris-xe/vectorAdd_prefix.spv" 2>/dev/null
 spirv-val --target-env spv$SPIRV_MAX hw/iris-xe/vectorAdd.spv
 spirv-val --target-env spv$SPIRV_MAX hw/iris-xe/vectorAdd_prefix.spv
 rm -rf "$T"

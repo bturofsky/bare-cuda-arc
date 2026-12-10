@@ -484,3 +484,20 @@ change has a measurable cost; 1.285x was run-to-run noise on a shared machine (t
 1.073x, 1.098x). Why the vectorisers stay off: LLVM's SLP vectoriser produced an `<11 x i32>` vector (SPIR-V allows
 2/3/4/8/16, llvm-spirv aborts) and, capped at width 4, a vector constant holding a global's address that llvm-spirv
 emits before its definition (spirv-val: "ID has not been defined") — two translator bugs, zero measured benefit.
+
+## 25. 2026-12-10 — no silent limits: outlined tensor-core helpers, growable tables, dynamic output, valid-SPIR-V survey
+
+* **Outlined warp-instruction helpers.** Each mma/ldmatrix/movmatrix variant is emitted once per module as a
+  convergent `spir_func` and called per site (a 320-mma llama.cpp kernel: 48k IR lines instead of >4 MiB). Re-verified:
+  m4 A/B unchanged (int8 mma / ldmatrix / movmatrix bitwise; f16 mma within bounds).
+* **Translator output is dynamic** (`translate_ptx_to_llvm_alloc`); the 4 MiB fixed buffer is gone.
+* **Growable tables, heap context, one cleanup path.** Registers, parameters, labels, defs, named registers, shared,
+  local, dynamic-shared and module-data tables grow on demand; names are full length. Found because the >2,048-register
+  kernels "translated" while silently dropping registers (invalid IR), and 128-char name fields truncated CUB/flash-
+  attention `.shared` names. Zero-parameter kernels no longer get a stray comma in their signature.
+* **`tools/spv_interface.c` (C) in every build path.** llvm-spirv lowers memset/memcpy to `OpCopyMemorySized` from a
+  `UniformConstant` variable it does not list in `OpEntryPoint` — invalid from SPIR-V 1.4. The pass appends every
+  module-scope variable to each entry point's interface (idempotent); 57/57 llama.cpp modules that failed spirv-val
+  now validate. The shim module gained its missing interface id; libcuda_arc re-verified (same five hashes, PASS).
+* **The survey now counts only kernels that translate, optimise, convert and pass spirv-val** (`ptx_survey.py
+  --validate`). Before these fixes: 5,775 of 7,112 valid end to end (63 translated but invalid).

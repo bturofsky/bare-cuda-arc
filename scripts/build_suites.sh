@@ -5,6 +5,7 @@
 # nvcc fatbins via arcscan --emit-ptx. Writes hw/suites/MANIFEST.json (sha256, bytes, provenance).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+make -s build/spv_interface >/dev/null
 SPIRV_MAX=${SPIRV_MAX:-$(awk -F= '/^TARGET_SPIRV_MAX/{gsub(/[ \\t]/,"",$2);print $2}' targets/iris-xe.mk)}   # single source: targets/iris-xe.mk
 export SPIRV_MAX
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
@@ -18,6 +19,7 @@ build() {  # build NAME PTX KERNEL...
   if [ ${#lls[@]} -gt 1 ]; then "$LLVM_BIN/llvm-link" -S "${lls[@]}" -o "$T/$name.ll"; else cp "${lls[0]}" "$T/$name.ll"; fi
   "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/$name.opt.ll" "$T/$name.ll" 2>/dev/null
   llvm-spirv $SPV_FLAGS "$T/$name.opt.ll" -o "$OUT/$name.spv"
+  build/spv_interface "$OUT/$name.spv" "$OUT/$name.spv" 2>/dev/null
   spirv-val --target-env spv$SPIRV_MAX "$OUT/$name.spv"
 }
 S=fixtures/suites
@@ -36,6 +38,7 @@ build sgemm      $S/sgemm.ptx sgemm          # real nvcc 13.0 -O3 output (cuda/s
 # native-quality hand-written baseline for the GPU-clock performance gate (cl_suites perf)
 "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/native.opt.ll" test/perf_baseline.ll 2>/dev/null
 llvm-spirv $SPV_FLAGS "$T/native.opt.ll" -o "$OUT/native_vectorAdd.spv"
+build/spv_interface "$OUT/native_vectorAdd.spv" "$OUT/native_vectorAdd.spv" 2>/dev/null
 spirv-val --target-env spv$SPIRV_MAX "$OUT/native_vectorAdd.spv"
 for fb in real zstd deflate; do
   ./scan/arcscan fixtures/vectorAdd.$fb.fatbin --emit-ptx "$T/$fb.ptx" >/dev/null

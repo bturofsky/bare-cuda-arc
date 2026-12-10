@@ -4,6 +4,9 @@ usage: ptx_survey.py <ptx_dir> <ptx2llvm.bin> <out.json>"""
 import collections, concurrent.futures as cf, json, os, re, subprocess, sys
 
 ptx_dir, tr, out = sys.argv[1:4]
+# --validate OPT LLVM_SPIRV SPIRV_VAL: a kernel counts as translated only if its IR also optimises, converts to SPIR-V
+# and passes spirv-val (translation alone once counted kernels whose IR was invalid)
+VAL = sys.argv[5:8] if len(sys.argv) >= 8 and sys.argv[4] == "--validate" else None
 jobs = []
 for fn in sorted(os.listdir(ptx_dir)):
     t = open(os.path.join(ptx_dir, fn), errors="replace").read()
@@ -14,8 +17,24 @@ for fn in sorted(os.listdir(ptx_dir)):
 def run(job):
     fn, k = job
     try:
-        p = subprocess.run([tr, os.path.join(ptx_dir, fn), k], capture_output=True, text=True, timeout=60)
-        return fn, k, p.returncode, p.stderr.strip().splitlines()[-1][:200] if p.stderr.strip() else ""
+        p = subprocess.run([tr, os.path.join(ptx_dir, fn), k], capture_output=True, timeout=120)
+        err = p.stderr.decode(errors="replace").strip()
+        if p.returncode != 0 or not VAL:
+            return fn, k, p.returncode, err.splitlines()[-1][:200] if err else ""
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            ll, bc, spv = (os.path.join(d, x) for x in ("k.ll", "k.bc", "k.spv"))
+            open(ll, "wb").write(p.stdout)
+            for stage, cmd in (("opt", [VAL[0], "-O2", "-vectorize-slp=false", "-vectorize-loops=false", ll, "-o", bc]),
+                               ("llvm-spirv", [VAL[1], "--spirv-max-version=1.5", "--spirv-ext=+SPV_INTEL_subgroups", bc, "-o", spv]),
+                               ("spv_interface", [os.path.join(os.path.dirname(os.path.abspath(tr)), "..", "build", "spv_interface"), spv, spv]),
+                               ("spirv-val", [VAL[2], "--target-env", "spv1.5", spv])):
+                q = subprocess.run(cmd, capture_output=True, timeout=600)
+                if q.returncode != 0:
+                    msg = (q.stderr or q.stdout).decode(errors="replace").strip().splitlines()
+                    msg = [m for m in msg if "warning" not in m.lower()] or msg
+                    return fn, k, 3, f"{stage}: " + (msg[0][:180] if msg else f"exit {q.returncode}")
+        return fn, k, 0, ""
     except subprocess.TimeoutExpired:
         return fn, k, -9, "timeout"
 

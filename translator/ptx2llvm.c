@@ -38,9 +38,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define MAX_PARAMS 64
-#define MAX_LABELS 1024
-#define MAX_REGS 2048
+/* growable tables (no silent caps): grow arr to hold index n */
+#define GROW(arr, n, cap) do { if ((n) >= (cap)) { int nc_ = (cap) ? 2 * (cap) : 64; while (nc_ <= (n)) nc_ *= 2; \
+    void *np_ = realloc((arr), sizeof *(arr) * (size_t)nc_); if (!np_) abort(); \
+    memset((char *)np_ + sizeof *(arr) * (size_t)(cap), 0, sizeof *(arr) * (size_t)(nc_ - (cap))); (arr) = np_; (cap) = nc_; } } while (0)
 #define LINE_MAX 4096
 #define TOKLEN 512   /* ggml mangled param names exceed 96 chars */
 #define NAMELEN 512
@@ -76,22 +77,22 @@ typedef struct {
 
   /* is_ptr: .u64/.s64/.b64 (an i64 the kernel may use as an address); byval: .param .align A .b8 NAME[N]
      (a struct passed by value: ptr byval, read with ld.param [NAME+off]); else a scalar of LLVM type lty */
-  struct { char name[NAMELEN]; int is_ptr; char ptype; int byval, size, align; const char *lty; } params[MAX_PARAMS];
+  struct { char name[NAMELEN]; int is_ptr; char ptype; int byval, size, align; const char *lty; } *params; int cparams;
   int nparams;
 
-  struct { char name[16]; const char *ty; } regs[MAX_REGS];
+  struct { char name[32]; const char *ty; } *regs; int cregs;
   int nregs;
 
-  char labels[MAX_LABELS][64];
+  char (*labels)[64]; int clabels;
   int nlabels;
 
   /* __shared__ variables, pooled into one workgroup allocation (byte offsets) */
-  struct { char name[128]; int offset, size; } shared[16];
+  struct { char name[NAMELEN]; int offset, size; } *shared; int cshared;
   int nshared, shared_bytes;
   /* dynamic shared memory: module-scope `.extern .shared .b8 NAME[]` (all alias one launch-sized block) */
-  char dyn[8][128]; int ndyn, uses_dyn;
+  char (*dyn)[NAMELEN]; int ndyn, cdyn, uses_dyn;
   /* module-scope .global data referenced by this kernel (lookup tables, strings): program-scope globals */
-  struct { char name[128]; } gdata[64]; int ngdata;
+  struct { char name[NAMELEN]; } *gdata; int ngdata, cgdata;
   sbuf gdefs;                     /* their LLVM definitions, emitted in the module header */
   /* device trap / vprintf: hidden `ptr addrspace(1) %__bca_abort` (bit 0 trap, bit 1 printf reached) */
   int uses_abort, after_vprintf;
@@ -99,21 +100,23 @@ typedef struct {
   struct { char reg[32]; char sym[128]; } regsym[64]; int nregsym;
   char pf_fmt[128]; int pf_args, uses_printf;
   int ftz;                        /* current statement is .ftz: flush f32 subnormal inputs/outputs to signed 0 */
+  sbuf helpers;                   /* outlined warp-instruction helpers (one definition per variant per module) */
+  unsigned tc_defined;            /* bitmask: which helpers are already defined */
   unsigned uses_intr;             /* intrinsic / builtin declarations needed (bitmask) */
   const char *ptx;
 
   /* .local per-thread arrays (__local_depotN): one private alloca each; their addresses are carried as i64 */
-  struct { char name[128]; int size, align; } locals[16];
+  struct { char name[NAMELEN]; int size, align; } *locals; int clocals;
   int nlocals;
 
   /* scoped registers declared by name (inline-asm blocks: { .reg .b16 %temp; ... }): typed by their declaration */
-  struct { char name[32]; const char *ty; } named[64];
+  struct { char name[32]; const char *ty; } *named; int cnamed;
   int nnamed;
 
   int uses_subgroups, uses_barrier, uses_fma;
 
   /* destination census: how often each register is written, and its immediate if written once by mov <imm> */
-  struct { char name[16]; int writes; int has_imm; long long imm; } defs[MAX_REGS];
+  struct { char name[32]; int writes; int has_imm; long long imm; } *defs; int cdefs;
   int ndefs;
 } ctx;
 
@@ -178,8 +181,9 @@ static const char *slot_type_of(ctx *c, const char *reg) {
   if (!ty) return NULL;
   for (int i = 0; i < c->nregs; i++)
     if (strcmp(c->regs[i].name, reg) == 0) return ty;
-  if (c->nregs < MAX_REGS) {
-    snprintf(c->regs[c->nregs].name, 16, "%s", reg);
+  {
+    GROW(c->regs, c->nregs, c->cregs);
+    snprintf(c->regs[c->nregs].name, 32, "%.31s", reg);
     c->regs[c->nregs].ty = ty;
     c->nregs++;
   }
@@ -588,6 +592,118 @@ static int tc_groups(char tok[][TOKLEN], int ntok, char g[6][8][TOKLEN], int *cn
     if (v[0] && cnt[ng] < 8) snprintf(g[ng][cnt[ng]++], TOKLEN, "%s", v);
   }
   return ng + 1;
+}
+
+
+/* ---- outlined tensor-core helpers -------------------------------------------------------------------------- */
+enum { TC_MMA_S8 = 0, TC_MMA_F32 = 1, TC_MMA_F16 = 2, TC_MOVM = 3, TC_LDM_BASE = 4 };   /* LDM: 4 + {x1,x2,x4} + 3*trans */
+static int tc_define(ctx *c, int kind) {
+  if (c->tc_defined & (1u << kind)) return 0;
+  c->tc_defined |= 1u << kind;
+  sbuf body = c->out; c->out = c->helpers;                       /* emit into the helper buffer */
+  int lane, gid, tig;
+#define ARG(name, ty) ({ int _v = c->tmp++; sb_put(&c->out, "  %%t%d = %s %s %%" name ", %s\n", _v, \
+    !strcmp(ty, "float") ? "fadd" : "add", ty, !strcmp(ty, "float") ? "0.0" : "0"); _v; })
+  if (kind == TC_MMA_S8) {
+    sb_put(&c->out, "define internal spir_func <2 x i32> @__bca_tc%d(i32 %%A, i32 %%B, i32 %%C0, i32 %%C1) #0 {\nentry:\n", kind);
+    int A = ARG("A", "i32"), B = ARG("B", "i32"), Cc[2] = { ARG("C0", "i32"), ARG("C1", "i32") };
+    lane = tc_lane(c); gid = tc_opi(c, "lshr", lane, 2); tig = tc_opi(c, "and", lane, 3);
+    int d[2];
+    for (int i = 0; i < 2; i++) {
+      int acc = Cc[i], n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), i);
+      for (int p = 0; p < 4; p++) {
+        int a = tc_shfl(c, A, tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p));
+        int b = tc_shfl(c, B, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
+        for (int q = 0; q < 4; q++) {
+          int ab = tc_opi(c, "ashr", tc_opi(c, "shl", a, 24 - 8 * q), 24), bb = tc_opi(c, "ashr", tc_opi(c, "shl", b, 24 - 8 * q), 24);
+          acc = tc_op(c, "add", acc, tc_op(c, "mul", ab, bb));
+        }
+      }
+      d[i] = acc;
+    }
+    int v0 = c->tmp++, v1 = c->tmp++;
+    sb_put(&c->out, "  %%t%d = insertelement <2 x i32> undef, i32 %%t%d, i32 0\n  %%t%d = insertelement <2 x i32> %%t%d, i32 %%t%d, i32 1\n"
+           "  ret <2 x i32> %%t%d\n}\n\n", v0, d[0], v1, v0, d[1], v1);
+  } else if (kind == TC_MMA_F32 || kind == TC_MMA_F16) {
+    int f16 = kind == TC_MMA_F16;
+    if (f16) sb_put(&c->out, "define internal spir_func <2 x i32> @__bca_tc%d(i32 %%A0, i32 %%A1, i32 %%B0, i32 %%C0, i32 %%C1) #0 {\nentry:\n", kind);
+    else sb_put(&c->out, "define internal spir_func <4 x float> @__bca_tc%d(i32 %%A0, i32 %%A1, i32 %%B0, float %%C0, float %%C1, float %%C2, float %%C3) #0 {\nentry:\n", kind);
+    int A0 = ARG("A0", "i32"), A1 = ARG("A1", "i32"), B0 = ARG("B0", "i32"), accs[4];
+    if (f16) { int c0 = ARG("C0", "i32"), c1 = ARG("C1", "i32");
+      accs[0] = tc_h2f(c, c0, 0); accs[1] = tc_h2f(c, c0, 1); accs[2] = tc_h2f(c, c1, 0); accs[3] = tc_h2f(c, c1, 1); }
+    else { accs[0] = ARG("C0", "float"); accs[1] = ARG("C1", "float"); accs[2] = ARG("C2", "float"); accs[3] = ARG("C3", "float"); }
+    lane = tc_lane(c); gid = tc_opi(c, "lshr", lane, 2); tig = tc_opi(c, "and", lane, 3);
+    for (int p = 0; p < 4; p++) {
+      int src = tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p);
+      int a0 = tc_shfl(c, A0, src), a1 = tc_shfl(c, A1, src);
+      for (int e = 0; e < 4; e++) {
+        int n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), e % 2);
+        int b = tc_shfl(c, B0, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
+        int ar = e < 2 ? a0 : a1;
+        for (int q = 0; q < 2; q++) {
+          int x = tc_h2f(c, ar, q), y = tc_h2f(c, b, q), m = c->tmp++, s2 = c->tmp++;
+          sb_put(&c->out, "  %%t%d = fmul float %%t%d, %%t%d\n  %%t%d = fadd float %%t%d, %%t%d\n", m, x, y, s2, accs[e], m);
+          accs[e] = s2;
+        }
+      }
+    }
+    if (f16) {
+      int w[2];
+      for (int r = 0; r < 2; r++) { int lo = tc_f2h16(c, accs[2 * r]), hi = tc_f2h16(c, accs[2 * r + 1]); w[r] = tc_op(c, "or", lo, tc_opi(c, "shl", hi, 16)); }
+      int v0 = c->tmp++, v1 = c->tmp++;
+      sb_put(&c->out, "  %%t%d = insertelement <2 x i32> undef, i32 %%t%d, i32 0\n  %%t%d = insertelement <2 x i32> %%t%d, i32 %%t%d, i32 1\n"
+             "  ret <2 x i32> %%t%d\n}\n\n", v0, w[0], v1, v0, w[1], v1);
+    } else {
+      int v = c->tmp++; sb_put(&c->out, "  %%t%d = insertelement <4 x float> undef, float %%t%d, i32 0\n", v, accs[0]);
+      for (int k = 1; k < 4; k++) { int v2 = c->tmp++; sb_put(&c->out, "  %%t%d = insertelement <4 x float> %%t%d, float %%t%d, i32 %d\n", v2, v, accs[k], k); v = v2; }
+      sb_put(&c->out, "  ret <4 x float> %%t%d\n}\n\n", v);
+    }
+  } else if (kind == TC_MOVM) {
+    sb_put(&c->out, "define internal spir_func i32 @__bca_tc%d(i32 %%M) #0 {\nentry:\n", kind);
+    int M = ARG("M", "i32");
+    lane = tc_lane(c); gid = tc_opi(c, "lshr", lane, 2); tig = tc_opi(c, "and", lane, 3);
+    int parts[2], gh = tc_opi(c, "lshr", gid, 1), gl = tc_opi(c, "and", gid, 1), sh = tc_opi(c, "shl", gl, 4);
+    for (int q = 0; q < 2; q++) {
+      int R = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q);
+      int v = tc_shfl(c, M, tc_op(c, "add", tc_opi(c, "shl", R, 2), gh));
+      parts[q] = tc_opi(c, "and", tc_op(c, "lshr", v, sh), 65535);
+    }
+    sb_put(&c->out, "  ret i32 %%t%d\n}\n\n", tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16)));
+  } else {
+    int idx = kind - TC_LDM_BASE, trans = idx >= 3, nm = (idx % 3) == 2 ? 4 : (idx % 3) == 1 ? 2 : 1;
+    const char *rty = nm == 4 ? "<4 x i32>" : nm == 2 ? "<2 x i32>" : "i32";
+    sb_put(&c->out, "define internal spir_func %s @__bca_tc%d(i64 %%P) #0 {\nentry:\n", rty, kind);
+    int ad = ARG("P", "i64");
+    lane = tc_lane(c); gid = tc_opi(c, "lshr", lane, 2); tig = tc_opi(c, "and", lane, 3);
+    int lo = c->tmp++, his = c->tmp++, hi = c->tmp++;
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = trunc i64 %%t%d to i32\n", lo, ad, his, ad, hi, his);
+    int vals[4];
+    for (int j = 0; j < nm; j++) {
+      int nparts = trans ? 2 : 1, parts[2];
+      for (int q = 0; q < nparts; q++) {
+        int src = trans ? tc_opi(c, "add", tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q), 8 * j) : tc_opi(c, "add", gid, 8 * j);
+        int L = tc_shfl(c, lo, src), H = tc_shfl(c, hi, src);
+        int l64 = c->tmp++, h64 = c->tmp++, sh2 = c->tmp++, a64 = c->tmp++, o64 = c->tmp++, bo = c->tmp++, fa = c->tmp++, pp = c->tmp++, v = c->tmp++;
+        sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
+               "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, %d\n  %%t%d = add i64 %%t%d, %%t%d\n"
+               "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(4)\n",
+               l64, L, h64, H, sh2, h64, a64, sh2, l64, o64, trans ? gid : tig, bo, o64, trans ? 1 : 2, fa, a64, bo, pp, fa);
+        if (trans) { int z = c->tmp++;
+          sb_put(&c->out, "  %%t%d = load i16, ptr addrspace(4) %%t%d, align 2\n  %%t%d = zext i16 %%t%d to i32\n", v, pp, z, v); parts[q] = z; }
+        else { sb_put(&c->out, "  %%t%d = load i32, ptr addrspace(4) %%t%d, align 4\n", v, pp); parts[q] = v; }
+      }
+      vals[j] = trans ? tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16)) : parts[0];
+    }
+    if (nm == 1) sb_put(&c->out, "  ret i32 %%t%d\n}\n\n", vals[0]);
+    else {
+      int v = c->tmp++; sb_put(&c->out, "  %%t%d = insertelement %s undef, i32 %%t%d, i32 0\n", v, rty, vals[0]);
+      for (int k = 1; k < nm; k++) { int v2 = c->tmp++; sb_put(&c->out, "  %%t%d = insertelement %s %%t%d, i32 %%t%d, i32 %d\n", v2, rty, v, vals[k], k); v = v2; }
+      sb_put(&c->out, "  ret %s %%t%d\n}\n\n", rty, v);
+    }
+  }
+#undef ARG
+  c->helpers = c->out; c->out = body;                            /* back to the kernel body */
+  return 0;
 }
 
 /* ---- statement executor ---------------------------------------------------------
@@ -1145,137 +1261,64 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
     return 0;
   }
 
-  /* ---- warp-level tensor-core instructions (sub-group emulation of the PTX ISA fragment layouts) -------------- */
+  /* ---- warp-level tensor-core instructions --------------------------------------------------------------------
+     Emulated from the PTX ISA fragment layouts with 32-wide sub-group shuffles. Each variant is emitted ONCE per
+     module as a convergent helper function (tc_define) and called per site: a 320-mma kernel stays small, and the
+     device compiler decides inlining. */
   if (!strncmp(op, "mma.sync.aligned.", 17) || !strncmp(op, "ldmatrix.sync.aligned.", 22) ||
       !strncmp(op, "movmatrix.sync.aligned.", 23)) {
     char g[6][8][TOKLEN]; int cnt[6] = { 0 }; char addr[TOKLEN];
     int ng = tc_groups(tok, ntok, g, cnt, addr);
-    int lane = tc_lane(c), gid = tc_opi(c, "lshr", lane, 2), tig = tc_opi(c, "and", lane, 3);
+    int kind = -1, nin = 0, nout = 0; const char *rty = NULL, *ety = "i32";
     if (!strcmp(op, "mma.sync.aligned.m8n8k16.row.col.s32.s8.s8.s32")) {
-      /* A 8x16 s8 (row): lane holds row g, k = 4t..4t+3.  B 16x8 s8 (col): lane holds k = 4t..4t+3 of column g.
-         D 8x8 s32: lane holds row g, cols 2t, 2t+1.  Exact integer arithmetic (wrapping, as on NVIDIA). */
       if (ng != 4 || cnt[0] != 2 || cnt[1] != 1 || cnt[2] != 1 || cnt[3] != 2) { snprintf(c->fail, sizeof(c->fail), "mma m8n8k16 operands"); return 2; }
-      int A = get_val(c, g[1][0], "i32"); CK(A);
-      int B = get_val(c, g[2][0], "i32"); CK(B);
-      for (int i = 0; i < 2; i++) {
-        int acc = get_val(c, g[3][i], "i32"); CK(acc);
-        int n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), i);           /* column 2t+i */
-        for (int p = 0; p < 4; p++) {
-          int a = tc_shfl(c, A, tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p));
-          int b = tc_shfl(c, B, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
-          for (int q = 0; q < 4; q++) {
-            int ab = tc_opi(c, "ashr", tc_opi(c, "shl", a, 24 - 8 * q), 24);
-            int bb = tc_opi(c, "ashr", tc_opi(c, "shl", b, 24 - 8 * q), 24);
-            acc = tc_op(c, "add", acc, tc_op(c, "mul", ab, bb));
-          }
-        }
-        CK(put_val(c, g[0][i], "i32", acc));
-      }
-      return 0;
-    }
-    if (!strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32") || !strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16")) {
-      /* A 16x8 f16 (row): a0 = row g, k 2t,2t+1; a1 = row g+8.  B 8x8 f16 (col): b0 = k 2t,2t+1 of column g.
-         D: f32 -> 4 regs {(g,2t),(g,2t+1),(g+8,2t),(g+8,2t+1)}; f16 -> 2 regs packed {(g,2t|2t+1),(g+8,...)}.
-         Products of f16 are exact in f32; NVIDIA's tensor-core accumulation order/precision is undocumented, so the
-         sum is not guaranteed bitwise (checked against a bound). Order here: k = 0..7, f32. */
-      int f16acc = strstr(op, ".f16.f16.f16.f16") != NULL;
-      if (ng != 4 || cnt[1] != 2 || cnt[2] != 1 || cnt[0] != (f16acc ? 2 : 4) || cnt[3] != (f16acc ? 2 : 4)) {
-        snprintf(c->fail, sizeof(c->fail), "mma m16n8k8 operands"); return 2;
-      }
-      int A0 = get_val(c, g[1][0], "i32"); CK(A0);
-      int A1 = get_val(c, g[1][1], "i32"); CK(A1);
-      int B0 = get_val(c, g[2][0], "i32"); CK(B0);
-      int accs[4];
-      for (int e = 0; e < 4; e++) {
-        if (f16acc) { int cv = get_val(c, g[3][e / 2], "i32"); CK(cv); accs[e] = tc_h2f(c, cv, e % 2); }
-        else { accs[e] = get_val(c, g[3][e], "float"); CK(accs[e]); }
-      }
-      for (int p = 0; p < 4; p++) {                       /* k = 2p, 2p+1 */
-        int src = tc_opi(c, "add", tc_opi(c, "shl", gid, 2), p);
-        int a0 = tc_shfl(c, A0, src), a1 = tc_shfl(c, A1, src);
-        for (int e = 0; e < 4; e++) {
-          int n = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), e % 2);
-          int b = tc_shfl(c, B0, tc_opi(c, "add", tc_opi(c, "shl", n, 2), p));
-          int ar = e < 2 ? a0 : a1;
-          for (int q = 0; q < 2; q++) {
-            int x = tc_h2f(c, ar, q), y = tc_h2f(c, b, q), m = c->tmp++, s = c->tmp++;
-            sb_put(&c->out, "  %%t%d = fmul float %%t%d, %%t%d\n  %%t%d = fadd float %%t%d, %%t%d\n", m, x, y, s, accs[e], m);
-            accs[e] = s;
-          }
-        }
-      }
-      if (f16acc) {
-        for (int r = 0; r < 2; r++) {
-          int lo = tc_f2h16(c, accs[2 * r]), hi = tc_f2h16(c, accs[2 * r + 1]);
-          CK(put_val(c, g[0][r], "i32", tc_op(c, "or", lo, tc_opi(c, "shl", hi, 16))));
-        }
-      } else for (int e = 0; e < 4; e++) CK(put_val(c, g[0][e], "float", accs[e]));
-      return 0;
-    }
-    if (!strncmp(op, "ldmatrix.sync.aligned.m8n8.", 27)) {
-      /* matrix j's row r address comes from lane 8j + r (generic or shared). Non-trans: lane gets row g, cols 2t,2t+1.
-         .trans: lane gets (row 2t, col g) and (row 2t+1, col g). */
-      int trans = strstr(op, ".trans") != NULL, shared = strstr(op, ".shared") != NULL;
-      int nm = strstr(op, ".x4") ? 4 : strstr(op, ".x2") ? 2 : 1;
-      if (!strstr(op, ".b16") || ng != 1 || cnt[0] != nm || !addr[0]) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+      kind = TC_MMA_S8; nin = 4; nout = 2; rty = "<2 x i32>";
+    } else if (!strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32")) {
+      if (ng != 4 || cnt[0] != 4 || cnt[1] != 2 || cnt[2] != 1 || cnt[3] != 4) { snprintf(c->fail, sizeof(c->fail), "mma m16n8k8 operands"); return 2; }
+      kind = TC_MMA_F32; nin = 7; nout = 4; rty = "<4 x float>"; ety = "float";
+    } else if (!strcmp(op, "mma.sync.aligned.m16n8k8.row.col.f16.f16.f16.f16")) {
+      if (ng != 4 || cnt[0] != 2 || cnt[1] != 2 || cnt[2] != 1 || cnt[3] != 2) { snprintf(c->fail, sizeof(c->fail), "mma m16n8k8 operands"); return 2; }
+      kind = TC_MMA_F16; nin = 5; nout = 2; rty = "<2 x i32>";
+    } else if (!strncmp(op, "ldmatrix.sync.aligned.m8n8.", 27) && strstr(op, ".b16") && !strstr(op, ".shared")) {
+      int nm = strstr(op, ".x4") ? 4 : strstr(op, ".x2") ? 2 : 1, tr = strstr(op, ".trans") != NULL;
+      if (ng != 1 || cnt[0] != nm || !addr[0]) { snprintf(c->fail, sizeof(c->fail), "ldmatrix operands"); return 2; }
+      kind = TC_LDM_BASE + (nm == 4 ? 2 : nm == 2 ? 1 : 0) + 3 * tr; nin = 1; nout = nm;
+      rty = nm == 4 ? "<4 x i32>" : nm == 2 ? "<2 x i32>" : "i32";
+    } else if (!strcmp(op, "movmatrix.sync.aligned.m8n8.trans.b16")) {
+      if (ng != 2 || cnt[0] != 1 || cnt[1] != 1) { snprintf(c->fail, sizeof(c->fail), "movmatrix operands"); return 2; }
+      kind = TC_MOVM; nin = 1; nout = 1; rty = "i32";
+    } else { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    /* operands in helper order */
+    int in[8]; char sig[256] = "";
+    if (kind == TC_MMA_S8) { in[0] = get_val(c, g[1][0], "i32"); in[1] = get_val(c, g[2][0], "i32");
+      in[2] = get_val(c, g[3][0], "i32"); in[3] = get_val(c, g[3][1], "i32"); }
+    else if (kind == TC_MMA_F32) { in[0] = get_val(c, g[1][0], "i32"); in[1] = get_val(c, g[1][1], "i32"); in[2] = get_val(c, g[2][0], "i32");
+      for (int k = 0; k < 4; k++) in[3 + k] = get_val(c, g[3][k], "float"); }
+    else if (kind == TC_MMA_F16) { in[0] = get_val(c, g[1][0], "i32"); in[1] = get_val(c, g[1][1], "i32"); in[2] = get_val(c, g[2][0], "i32");
+      in[3] = get_val(c, g[3][0], "i32"); in[4] = get_val(c, g[3][1], "i32"); }
+    else if (kind == TC_MOVM) in[0] = get_val(c, g[1][0], "i32");
+    else {
       char base[TOKLEN]; long long off;
       if (split_addr(addr, base, sizeof base, &off)) { snprintf(c->fail, sizeof(c->fail), "ldmatrix address %s", addr); return 2; }
-      int ad = get_val(c, base, "i64"); CK(ad);
-      if (off) { int t2 = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", t2, ad, off); ad = t2; }
-      int lo = c->tmp++, hi = c->tmp++, his = c->tmp++;
-      sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n  %%t%d = lshr i64 %%t%d, 32\n  %%t%d = trunc i64 %%t%d to i32\n", lo, ad, his, ad, hi, his);
-      for (int j = 0; j < nm; j++) {
-        int val;
-        if (!trans) {
-          int src = tc_opi(c, "add", gid, 8 * j);
-          int L = tc_shfl(c, lo, src), H = tc_shfl(c, hi, src);
-          int a64 = c->tmp++, h64 = c->tmp++, sh = c->tmp++, l64 = c->tmp++, full = c->tmp++, bo = c->tmp++, fa = c->tmp++;
-          sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
-                 "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = zext i32 %%t%d to i64\n", l64, L, h64, H, sh, h64, a64, sh, l64, bo, tig);
-          sb_put(&c->out, "  %%t%d = shl i64 %%t%d, 2\n  %%t%d = add i64 %%t%d, %%t%d\n", full, bo, fa, a64, full);
-          int p = c->tmp++; val = c->tmp++;
-          if (shared) { int o32 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", o32, fa); p = shared_gep(c, o32);
-            sb_put(&c->out, "  %%t%d = load i32, ptr addrspace(3) %%t%d, align 4\n", val, p); }
-          else sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(4)\n  %%t%d = load i32, ptr addrspace(4) %%t%d, align 4\n", p, fa, val, p);
-        } else {
-          int parts[2];
-          for (int q = 0; q < 2; q++) {
-            int src = tc_opi(c, "add", tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q), 8 * j);
-            int L = tc_shfl(c, lo, src), H = tc_shfl(c, hi, src);
-            int a64 = c->tmp++, h64 = c->tmp++, sh = c->tmp++, l64 = c->tmp++, go = c->tmp++, bo = c->tmp++, fa = c->tmp++;
-            sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
-                   "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = zext i32 %%t%d to i64\n", l64, L, h64, H, sh, h64, a64, sh, l64, go, gid);
-            sb_put(&c->out, "  %%t%d = shl i64 %%t%d, 1\n  %%t%d = add i64 %%t%d, %%t%d\n", bo, go, fa, a64, bo);
-            int p = c->tmp++, v16 = c->tmp++, z = c->tmp++;
-            if (shared) { int o32 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", o32, fa); p = shared_gep(c, o32);
-              sb_put(&c->out, "  %%t%d = load i16, ptr addrspace(3) %%t%d, align 2\n", v16, p); }
-            else sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(4)\n  %%t%d = load i16, ptr addrspace(4) %%t%d, align 2\n", p, fa, v16, p);
-            sb_put(&c->out, "  %%t%d = zext i16 %%t%d to i32\n", z, v16);
-            parts[q] = z;
-          }
-          val = tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16));
-        }
-        CK(put_val(c, g[0][j], "i32", val));
-      }
-      return 0;
+      in[0] = get_val(c, base, "i64");
+      if (in[0] >= 0 && off) { int t2 = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", t2, in[0], off); in[0] = t2; }
     }
-    if (!strcmp(op, "movmatrix.sync.aligned.m8n8.trans.b16")) {
-      /* fragment (row g, cols 2t,2t+1) of an 8x8 b16 matrix -> its transpose: lane needs M[2t][g] and M[2t+1][g];
-         M[R][C] lives in lane 4R + C/2, half C%2 */
-      if (ng != 2 || cnt[0] != 1 || cnt[1] != 1) { snprintf(c->fail, sizeof(c->fail), "movmatrix operands"); return 2; }
-      int M = get_val(c, g[1][0], "i32"); CK(M);
-      int parts[2];
-      int gh = tc_opi(c, "lshr", gid, 1), gl = tc_opi(c, "and", gid, 1), sh = tc_opi(c, "shl", gl, 4);
-      for (int q = 0; q < 2; q++) {
-        int R = tc_opi(c, "add", tc_opi(c, "shl", tig, 1), q);
-        int v = tc_shfl(c, M, tc_op(c, "add", tc_opi(c, "shl", R, 2), gh));
-        parts[q] = tc_opi(c, "and", tc_op(c, "lshr", v, sh), 65535);
-      }
-      CK(put_val(c, g[0][0], "i32", tc_op(c, "or", parts[0], tc_opi(c, "shl", parts[1], 16))));
-      return 0;
+    for (int k = 0; k < nin; k++) CK(in[k]);
+    if (tc_define(c, kind) < 0) return 2;
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = call spir_func %s @__bca_tc%d(", r, rty, kind);
+    for (int k = 0; k < nin; k++) {
+      const char *aty = (kind >= TC_LDM_BASE && kind < TC_LDM_BASE + 6) ? "i64" : (kind == TC_MMA_F32 && k >= 3 ? "float" : "i32");
+      sb_put(&c->out, "%s%s %%t%d", k ? ", " : "", aty, in[k]);
     }
-    snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op);
-    return 2;
+    sb_put(&c->out, ") #0\n");
+    (void)sig;
+    for (int k = 0; k < nout; k++) {
+      int v = r;
+      if (nout > 1) { v = c->tmp++; sb_put(&c->out, "  %%t%d = extractelement %s %%t%d, i32 %d\n", v, rty, r, k); }
+      CK(put_val(c, g[0][k], ety, v));
+    }
+    return 0;
   }
 
   /* ---- predicates and selects ---------------------------------------------------- */
@@ -1675,11 +1718,10 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
 }
 
 /* ---- the translator entry -------------------------------------------------------- */
-int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_name,
-                          char *out, size_t out_cap, char *err, size_t err_cap) {
+static int translate_body(ctx *cp, const char *ptx, size_t ptx_len, const char *kernel_name, char *out, size_t out_cap,
+                          char **out_alloc, size_t *out_len, char *err, size_t err_cap) {
+#define c (*cp)
   (void)ptx_len;
-  ctx c;
-  memset(&c, 0, sizeof c);
   c.fail[0] = 0;
 
   /* locate the requested .entry */
@@ -1704,7 +1746,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   const char *paren = strchr(entry, '(');
   const char *sig_end = paren ? strchr(paren, ')') : NULL;
   if (!paren || !sig_end) { snprintf(err, err_cap, "entry %s has no signature", kernel_name); return -1; }
-  for (const char *p = paren + 1; p < sig_end && c.nparams < MAX_PARAMS;) {
+  for (const char *p = paren + 1; p < sig_end;) {
     const char *nl = strchr(p, '\n');
     if (!nl || nl > sig_end) nl = sig_end;
     size_t len = (size_t)(nl - p);
@@ -1715,6 +1757,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       char t2[LINE_MAX], t3[LINE_MAX];
       int al = 0, nb = 0;
       char bn[LINE_MAX];
+      GROW(c.params, c.nparams, c.cparams);
       if (sscanf(line, ".param .align %d .b8 %511[^[][%d]", &al, bn, &nb) == 3 && al > 0 && nb > 0) {
         c.params[c.nparams].byval = 1; c.params[c.nparams].size = nb; c.params[c.nparams].align = al;
         c.params[c.nparams].ptype = 'S'; c.params[c.nparams].lty = "ptr";
@@ -1741,7 +1784,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   for (const char *g = ptx; (g = strstr(g, "\n.global ")) != NULL; g++) {
     const char *gl = g + 1, *semi = strchr(gl, ';');
     if (!semi) break;
-    int al = 1, w = 0; char nm[128] = ""; long cnt = -1;
+    int al = 1, w = 0; char nm[NAMELEN] = ""; long cnt = -1;
     const char *a2 = strstr(gl, ".align ");
     if (a2 && a2 < semi) al = atoi(a2 + 7);
     const char *bt = NULL;
@@ -1761,11 +1804,12 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       if (!(isalnum((unsigned char)a0) || a0 == '_' || a0 == '$') && !(isalnum((unsigned char)b0) || b0 == '_' || b0 == '$')) { used = 1; break; }
     }
     if (!used) continue;
-    if ((w != 8 && w != 16 && w != 32 && w != 64) || c.ngdata >= 64 || (cnt == 0)) {
+    if ((w != 8 && w != 16 && w != 32 && w != 64) || (cnt == 0)) {
       snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .global form for %s", nm); return 2;
     }
     long n = cnt < 0 ? 1 : cnt;
-    snprintf(c.gdata[c.ngdata].name, 128, "%s", nm);
+    GROW(c.gdata, c.ngdata, c.cgdata);
+    snprintf(c.gdata[c.ngdata].name, NAMELEN, "%s", nm);
     c.ngdata++;
     const char *eq = strchr(after, '=');
     if (!eq || eq > semi) {
@@ -1794,11 +1838,12 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *tl0 = g + 1, *semi = strchr(tl0, ';');
     if (!semi) break;
     const char *b8 = strstr(tl0, ".b8"), *lb = strchr(tl0, '[');
-    if (!b8 || !lb || b8 > semi || lb > semi || lb[1] != ']' || c.ndyn >= 8) {
+    if (!b8 || !lb || b8 > semi || lb > semi || lb[1] != ']') {
       snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .extern .shared form near: %.80s", tl0); return 2;
     }
     const char *nm = b8 + 3; while (*nm == ' ' || *nm == '\t') nm++;
-    snprintf(c.dyn[c.ndyn], 128, "%.*s", (int)(lb - nm), nm);
+    GROW(c.dyn, c.ndyn, c.cdyn);
+    snprintf(c.dyn[c.ndyn], NAMELEN, "%.*s", (int)(lb - nm) < NAMELEN - 1 ? (int)(lb - nm) : NAMELEN - 1, nm);
     size_t dl = strlen(c.dyn[c.ndyn]);
     for (const char *f = brace; (f = strstr(f, c.dyn[c.ndyn])) && f < end; f++) {
       char before = f[-1], after = f[dl];
@@ -1829,17 +1874,18 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           char *t = line;
           while (*t == ' ' || *t == '\t') t++;
           if (sc == 1 && !strncmp(t, ".local", 6)) {
-            int lal = 0, lsz = 0; char lnm[128];
-            if (sscanf(t, ".local .align %d .b8 %127[^[][%d]", &lal, lnm, &lsz) != 3 || lal <= 0 || lsz <= 0 || c.nlocals >= 16) {
+            int lal = 0, lsz = 0; char lnm[NAMELEN];
+            if (sscanf(t, ".local .align %d .b8 %511[^[][%d]", &lal, lnm, &lsz) != 3 || lal <= 0 || lsz <= 0) {
               snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .local form: %s", t); return 2;
             }
-            snprintf(c.locals[c.nlocals].name, 128, "%s", lnm);
+            GROW(c.locals, c.nlocals, c.clocals);
+            snprintf(c.locals[c.nlocals].name, NAMELEN, "%s", lnm);
             c.locals[c.nlocals].size = lsz; c.locals[c.nlocals].align = lal;
             c.nlocals++;
           }
           if (!strncmp(t, ".shared", 7)) {
             int align = 4, size = 0;
-            char name[128] = "";
+            char name[NAMELEN] = "";
             const char *al = strstr(t, ".align");
             if (al) align = atoi(al + 6);
             const char *lb = strrchr(t, '[');
@@ -1851,11 +1897,12 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
             if (nl2 >= sizeof name) nl2 = sizeof name - 1;
             memcpy(name, nm, nl2); name[nl2] = 0;
             size = atoi(lb + 1);
-            if (c.nshared >= 16 || size <= 0 || align <= 0) {
+            if (size <= 0 || align <= 0) {
               snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: .shared %s", name); return 2;
             }
             int off = (c.shared_bytes + align - 1) / align * align;
-            snprintf(c.shared[c.nshared].name, 128, "%s", name);
+            GROW(c.shared, c.nshared, c.cshared);
+            snprintf(c.shared[c.nshared].name, NAMELEN, "%s", name);
             c.shared[c.nshared].offset = off;
             c.shared[c.nshared].size = size;
             c.nshared++;
@@ -1893,7 +1940,8 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
             if (k >= 0 && strcmp(c.named[k].ty, reg_decl_type(rt))) {
               snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: scoped register %s redeclared as %s", r, rt); return 2;
             }
-            if (k < 0 && c.nnamed < 64) {
+            if (k < 0) {
+              GROW(c.named, c.nnamed, c.cnamed);
               snprintf(c.named[c.nnamed].name, 32, "%.31s", r); c.named[c.nnamed].ty = reg_decl_type(rt); c.nnamed++;
             }
             slot_type_of(&c, r);
@@ -1937,7 +1985,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           char *bar = strchr(d, '|'); if (bar) *bar = 0;
           int k = -1;
           for (int i = 0; i < c.ndefs; i++) if (!strcmp(c.defs[i].name, d)) { k = i; break; }
-          if (k < 0 && c.ndefs < MAX_REGS) { k = c.ndefs++; snprintf(c.defs[k].name, 16, "%s", d); }
+          if (k < 0) { GROW(c.defs, c.ndefs, c.cdefs); k = c.ndefs++; snprintf(c.defs[k].name, 32, "%.31s", d); }
           if (k >= 0) {
             c.defs[k].writes++;
             char *sv = src; while (*sv == ' ') sv++;
@@ -1952,7 +2000,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   }
 
   /* label inventory */
-  for (const char *q = brace; q < end && c.nlabels < MAX_LABELS;) {
+  for (const char *q = brace; q < end;) {
     const char *nl = strchr(q, '\n');
     if (!nl || nl > end) nl = end;
     size_t len = (size_t)(nl - q);
@@ -1961,7 +2009,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       memcpy(line, q, len); line[len] = 0;
       char *s = line;
       while (*s == ' ' || *s == '\t') s++;
-      if (is_label_line(s)) label_name(s, c.labels[c.nlabels++], 64);
+      if (is_label_line(s)) { GROW(c.labels, c.nlabels, c.clabels); label_name(s, c.labels[c.nlabels++], 64); }
     }
     if (nl >= end) break;
     q = nl + 1;
@@ -1979,7 +2027,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : c.params[i].lty;
     sb_put(&c.out, "%s%s %%%s", i ? ", " : "", lt, c.params[i].name);
   }
-  sb_put(&c.out, ", i32 %%_ntid_x%s%s)%s {\n", c.uses_dyn ? ", ptr addrspace(3) %__bca_dynsmem" : "",
+  sb_put(&c.out, "%si32 %%_ntid_x%s%s)%s {\n", c.nparams ? ", " : "", c.uses_dyn ? ", ptr addrspace(3) %__bca_dynsmem" : "",
          c.uses_abort ? ", ptr addrspace(1) %__bca_abort" : "", "@@KMD@@");
   sb_put(&c.out, "entry:\n");
   for (int i = 0; i < c.nregs; i++)
@@ -2134,7 +2182,8 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   }
   if (c.nshared)
     sb_put(&hdr, "@__bca_shared = internal addrspace(3) global [%d x i8] undef, align 16\n", c.shared_bytes);
-  if (c.gdefs.buf) { sb_put(&hdr, "%s", c.gdefs.buf); free(c.gdefs.buf); }
+  if (c.gdefs.buf) { sb_put(&hdr, "%s", c.gdefs.buf); free(c.gdefs.buf); c.gdefs.buf = NULL; }
+  if (c.helpers.buf) { sb_put(&hdr, "%s", c.helpers.buf); free(c.helpers.buf); c.helpers.buf = NULL; }
   sb_put(&hdr, "\n");
   /* splice: header + body (with the kernel metadata attachment filled in) */
   {
@@ -2161,12 +2210,37 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     free(c.out.buf);
     return 2;
   }
+  if (out_alloc) { *out_alloc = c.out.buf; if (out_len) *out_len = c.out.len; return 0; }   /* caller frees */
   if (c.out.len >= out_cap - 1) {
-    snprintf(err, err_cap, "IR exceeds %zu bytes", out_cap);
+    snprintf(err, err_cap, "IR exceeds %zu bytes (use translate_ptx_to_llvm_alloc)", out_cap);
     free(c.out.buf);
     return -1;
   }
   memcpy(out, c.out.buf, c.out.len + 1);
   free(c.out.buf);
   return 0;
+}
+
+#undef c
+
+static int translate_core(const char *ptx, size_t ptx_len, const char *kernel_name, char *out, size_t out_cap,
+                          char **out_alloc, size_t *out_len, char *err, size_t err_cap) {
+  ctx *cp = calloc(1, sizeof *cp);
+  if (!cp) { snprintf(err, err_cap, "out of memory"); return -1; }
+  int rc = translate_body(cp, ptx, ptx_len, kernel_name, out, out_cap, out_alloc, out_len, err, err_cap);
+  free(cp->params); free(cp->regs); free(cp->defs); free(cp->labels); free(cp->named);
+  free(cp->shared); free(cp->locals); free(cp->dyn); free(cp->gdata);
+  free(cp->gdefs.buf); free(cp->helpers.buf);
+  free(cp);
+  return rc;
+}
+
+/* the IR in a malloc'd buffer of whatever size it needs (no fixed cap); caller frees *out */
+int translate_ptx_to_llvm_alloc(const char *ptx, size_t ptx_len, const char *kernel_name, char **out, size_t *out_len,
+                                char *err, size_t err_cap) {
+  return translate_core(ptx, ptx_len, kernel_name, NULL, 0, out, out_len, err, err_cap);
+}
+int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_name, char *out, size_t out_cap,
+                          char *err, size_t err_cap) {
+  return translate_core(ptx, ptx_len, kernel_name, out, out_cap, NULL, NULL, err, err_cap);
 }

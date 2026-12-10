@@ -3,6 +3,7 @@
 # kernel in hw/m1/ (translator -> opt -O2 -> llvm-spirv, capped at iris-xe.mk's SPIR-V version -> spirv-val) + MANIFEST.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+make -s build/spv_interface >/dev/null
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 SPIRV_MAX=${SPIRV_MAX:-$(awk -F= '/^TARGET_SPIRV_MAX/{gsub(/[ \t]/,"",$2);print $2}' targets/iris-xe.mk)}
 export SPIRV_MAX
@@ -14,6 +15,7 @@ for k in $KERNELS; do
   ./translator/ptx2llvm.bin fixtures/$SET/${SET}_kernels.ptx "$k" > "$T/$k.ll"
   "$LLVM_BIN/opt" -O2 -vectorize-slp=false -vectorize-loops=false -o "$T/$k.bc" "$T/$k.ll" 2>/dev/null
   llvm-spirv --spirv-max-version="$SPIRV_MAX" --spirv-ext=+SPV_INTEL_subgroups "$T/$k.bc" -o "$OUT/$k.spv"
+  build/spv_interface "$OUT/$k.spv" "$OUT/$k.spv" 2>/dev/null
   spirv-val --target-env "spv$SPIRV_MAX" "$OUT/$k.spv"
 done
 rm -rf "$T"

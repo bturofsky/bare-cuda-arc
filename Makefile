@@ -82,12 +82,13 @@ scan: scan/arcscan
 scan/arcscan: scan/arcscan.c
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -DHAVE_ZSTD -I/opt/homebrew/include -o $@ scan/arcscan.c -lz -L/opt/homebrew/lib -lzstd
 
-aot: translator/ptx2llvm.bin $(BUILD)
+aot: translator/ptx2llvm.bin build/spv_interface $(BUILD)
 	@mkdir -p $(BUILD)
 	@./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > $(BUILD)/vectorAdd.ll
 	@$(OPT) -O2 -vectorize-slp=false -vectorize-loops=false -o $(BUILD)/vectorAdd.opt.ll $(BUILD)/vectorAdd.ll 2>$(BUILD)/opt.log; \
 	rc=$$?; grep -v "failed to create target machine" $(BUILD)/opt.log || true; exit $$rc
 	@$(SPIRV_T) $(if $(TARGET_SPIRV_MAX),--spirv-max-version=$(TARGET_SPIRV_MAX)) $(BUILD)/vectorAdd.opt.ll -o $(BUILD)/vectorAdd.spv
+	@build/spv_interface $(BUILD)/vectorAdd.spv $(BUILD)/vectorAdd.spv 2>/dev/null
 	@$(SPIRV_V) --target-env $(TARGET_SPIRV_ENV) $(BUILD)/vectorAdd.spv
 	@bash test/validate_spv.sh $(SPIRV_D) $(BUILD)/vectorAdd.spv \
 	    "$(TARGET_NAME)" "$(TARGET_GPU)" "$(TARGET_SPIRV_ENV)" "_Z9vectorAddPKfS0_Pfi"
@@ -125,3 +126,9 @@ CL_HEADERS ?= /usr/include/CL
 build/bca_printf: shim/bca_printf.c shim/bca_printf.h tools/bca_printf_main.c
 	@mkdir -p build
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -o $@ shim/bca_printf.c tools/bca_printf_main.c
+
+# SPIR-V >= 1.4 interface completion (llvm-spirv omits UniformConstant vars it creates for memset/memcpy lowering)
+build/spv_interface: tools/spv_interface.c
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -o $@ tools/spv_interface.c
+
