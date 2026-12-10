@@ -97,7 +97,9 @@ struct CUfunc_st { void *k; char kinds[32]; int nargs; int v2; int psize[256]; c
 /* CUDA_ARC_TRACE=1: one stderr line per module load (before and after) and per kernel launch, flushed, so the last line
    before a crash inside the vendor runtime names the module / kernel that caused it */
 static int trace_on(void) { static int t = -1; if (t < 0) { const char *e = getenv("CUDA_ARC_TRACE"); t = e && *e && *e != '0'; } return t; }
-struct CUmod_st { void *p; char spv[1600]; char *sigs; int native; };
+/* lazy (registry `@perkernel`): spv is a DIRECTORY of k<i>.spv (+ k<i>.<dev>.bin); a kernel is built on its first lookup and
+   cached in kp[i] — a module of thousands of kernels no longer compiles all of them on first use */
+struct CUmod_st { void *p; char spv[1600]; char *sigs; int native; int lazy; char natdev[32]; void **kp; int nkp; };
 
 static struct {
   int inited;
@@ -348,7 +350,7 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
   FILE *f = fopen(G.registry, "r");
   if (!f) { fprintf(stderr, "libcuda_arc: no AOT registry at %s\n", G.registry); return CUDA_ERROR_NOT_SUPPORTED; }
   char *line = NULL, spv[1600] = "", nat[1600] = "", *sigs = NULL;
-  int found = 0;
+  int found = 0, lazy = 0;
   while (read_line(f, &line)) {
     char h[80], s[512];
     int off = 0;
@@ -357,6 +359,7 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
       reg_path(spv, sizeof spv, s);                                             /* spv path relative to the registry */
       char t[512]; int toff = 0;                                                /* registry v3: `@native=FILE` token */
       if (sscanf(line + off, "%511s %n", t, &toff) >= 1 && !strncmp(t, "@native=", 8)) reg_path(nat, sizeof nat, t + 8);
+      if (strstr(line + off, "@perkernel")) lazy = 1;                           /* registry v4: per-kernel SPIR-V directory */
       size_t sl = strlen(line + off);
       sigs = malloc(sl + 2); sigs[0] = ' '; memcpy(sigs + 1, line + off, sl + 1);
       break;
@@ -367,6 +370,17 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
   if (!found) {
     fprintf(stderr, "libcuda_arc: module %.16s has no AOT SPIR-V (no run-time translation by design)\n", sha);
     return CUDA_ERROR_NOT_SUPPORTED;
+  }
+  if (lazy) {                                                                    /* nothing built until a kernel is looked up */
+    struct CUmod_st *mod = calloc(1, sizeof *mod);
+    if (!mod) abort();
+    mod->lazy = 1; mod->sigs = sigs;
+    snprintf(mod->spv, sizeof mod->spv, "%s", spv);
+    const char *nt = strstr(sigs, " @native=");                                 /* per-kernel natives: `@native=<dev>` */
+    if (nt) { nt += 9; size_t k = 0; while (nt[k] && nt[k] != ' ' && nt[k] != '\n' && k < sizeof mod->natdev - 1) { mod->natdev[k] = nt[k]; k++; } }
+    if (trace_on()) { fprintf(stderr, "libcuda_arc: trace: lazy module %s registered\n", spv); fflush(stderr); }
+    *m = mod;
+    return CUDA_SUCCESS;
   }
   size_t n = 0, nn = 0;
   unsigned char *il = NULL, *nb = NULL;
@@ -383,7 +397,14 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
 EXPORT CUresult cuModuleLoadDataEx(CUmodule *m, const void *image, unsigned n, void *opts, void **vals) {
   (void)n; (void)opts; (void)vals; return cuModuleLoadData(m, image);
 }
-EXPORT CUresult cuModuleUnload(CUmodule m) { if (m) { B->module_unload(m->p); free(m->sigs); free(m); } return CUDA_SUCCESS; }
+EXPORT CUresult cuModuleUnload(CUmodule m) {
+  if (m) {
+    if (m->p) B->module_unload(m->p);
+    for (int i = 0; i < m->nkp; i++) if (m->kp[i]) B->module_unload(m->kp[i]);
+    free(m->kp); free(m->sigs); free(m);
+  }
+  return CUDA_SUCCESS;
+}
 EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name) {
   if (!m || !fn || !name) return CUDA_ERROR_INVALID_VALUE;
   char key[1024];
@@ -396,7 +417,43 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
     fprintf(stderr, "libcuda_arc: kernel %s was refused at build time (%.*s); it cannot run\n", name, (int)(e - s - 1), s + 1);
     return CUDA_ERROR_NOT_SUPPORTED;
   }
-  void *k = B->kernel_create(m->p, name);
+  void *prog = m->p;
+  if (m->lazy) {
+    /* the kernel's index = how many kernel tokens (`name=abi`, not `@...`) precede its own token in the line */
+    const char *tok0 = s - strlen(key) + 1;            /* start of this kernel's `name=` token */
+    int idx = -1, count = 0;
+    for (const char *q = m->sigs; *q; ) {
+      while (*q == ' ' || *q == '\n') q++;
+      if (!*q) break;
+      const char *e2 = q; while (*e2 && *e2 != ' ' && *e2 != '\n') e2++;
+      if (q == tok0) { idx = count; break; }
+      if (*q != '@' && memchr(q, '=', (size_t)(e2 - q))) count++;
+      q = e2;
+    }
+    if (idx < 0) return CUDA_ERROR_NOT_FOUND;
+    if (idx >= m->nkp) {
+      int nc = idx + 1;
+      void **nk = realloc(m->kp, sizeof *nk * (size_t)nc); if (!nk) abort();
+      for (int i = m->nkp; i < nc; i++) nk[i] = NULL;
+      m->kp = nk; m->nkp = nc;
+    }
+    if (!m->kp[idx]) {
+      char kspv[1800], knat[1800]; size_t kn = 0, knn = 0;
+      snprintf(kspv, sizeof kspv, "%s/k%d.spv", m->spv, idx);
+      snprintf(knat, sizeof knat, "%s/k%d.%s.bin", m->spv, idx, m->natdev);
+      unsigned char *il = read_file(kspv, &kn), *nb = NULL;
+      if (!il) { fprintf(stderr, "libcuda_arc: kernel %s: %s unreadable\n", name, kspv); return CUDA_ERROR_NOT_FOUND; }
+      if (B->wants_native && m->natdev[0]) nb = read_file(knat, &knn);
+      int native = 0; void *p = NULL;
+      if (trace_on()) { fprintf(stderr, "libcuda_arc: trace: building kernel %s (%s, %zu B)\n", name, kspv, kn); fflush(stderr); }
+      CUresult rc = B->module_load(il, kn, nb, nb ? knn : 0, kspv, &p, &native);
+      free(il); free(nb);
+      if (rc != CUDA_SUCCESS) return rc;
+      m->kp[idx] = p;
+    }
+    prog = m->kp[idx];
+  }
+  void *k = B->kernel_create(prog, name);
   if (!k) return CUDA_ERROR_NOT_FOUND;
   struct CUfunc_st *f = calloc(1, sizeof *f);
   f->k = k;
