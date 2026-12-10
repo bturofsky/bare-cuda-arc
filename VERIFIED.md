@@ -600,3 +600,31 @@ value — accepted by Intel's CPU runtime, unverified on the GPU driver; (3) cuB
   Windows bundle: `hw/rt/win/rt_test_win.exe` + `run_rt_test_win.cmd` (MANIFEST in `hw/rt/`). Iris Xe run: pending.
 * Makefile: `shim`, `shim-win`, `cudart` are now `.PHONY` — `shim` is also a directory name, so `make shim` could report
   "up to date" without building (a green with no path to red on the Linux host).
+
+## 28. 2026-12-10 — cuBLAS R2: the 12 cuBLAS symbols llama.cpp imports, our own code
+
+What llama.cpp calls (read from its source, llama.cpp checkout b76b1337: `ggml-cuda.cu`, `out-prod.cu`, `solve_tri.cu`):
+GEMM with op T,N (and N,T / N,N in out-prod), element types f32 / f16 / bf16, compute 32F or 16F, as single,
+strided-batched and pointer-array batched calls; `cublasStrsmBatched` side RIGHT / UPPER / N / non-unit (f32).
+Enum values measured against CUDA 12.8's `cublas_v2.h` (no header text copied).
+
+* `shim/cublas_kernels.cl` (OpenCL C, ours) -> clang 21 -> SPIR-V (`hw/shim/cublas_kernels.spv`; capabilities: no f16 or
+  f64 arithmetic, Float16Buffer only) embedded in `shim/libcublas_arc.c` -> `libcublas.so.12` (version node
+  `libcublas.so.12`; an empty `libcublasLt.so.12` because llama.cpp lists it as needed but imports nothing from it) and
+  `cublas64_12.dll` / `cublasLt64_12.dll`. All 12 imports defined; anything llama.cpp does not use is refused by name.
+* First version: correct, not fast (one work-item per output element, f32 accumulation; 16F compute rounds the
+  accumulator to f16 each step).
+
+**Test** (`test/cublas_test.c`, 10 cases shaped like llama.cpp's calls; the SAME source built against NVIDIA's cuBLAS on
+the RTX 8000 and against libcublas_arc on Intel's CPU OpenCL runtime). No GEMM is bitwise across implementations, so
+each case is measured against an exact double reference: e = max |C - ref| / (|alpha| sum|a b| + |beta c0|) must be
+<= (k + 2) u_acc + 2 u_out (TRSM: the residual of X A = alpha B). **10/10 within bound on both** — NVIDIA's cuBLAS also
+meets it, so the bound is not arbitrary; our errors are the same order (e.g. Sgemm 1.4e-7 vs cuBLAS 5.7e-8; f16->f16
+16F 1.7e-3 vs 4.6e-4) (`evidence/cublas1/`). Red control (`--red`: the library gets alpha x 1.001): **8/10 FAIL**, on
+both implementations; the two f16-accumulation cases do not, because their worst-case bound (k+2)·2^-11 = 3e-2 / 1.3e-1
+is larger than a 0.1% error — their check only catches errors above that size. Refusal: `StrsmBatched` side LEFT ->
+status 15 (NVIDIA computes it, status 0).
+
+**Not proven yet:** the Iris Xe GPU (`hw\shim\win\run_cublas_test.cmd gpu`). GPU-specific risk: the kernels read
+matrices through 64-bit addresses held in pointer arrays (indirect SVM access); Intel's CPU runtime allows it, the GPU
+driver may require the allocations to be declared (clSetKernelExecInfo SVM_PTRS) — a wrong result there fails the test.

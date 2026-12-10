@@ -22,6 +22,9 @@ NEXT (on the laptop, Iris Xe, OpenCL GPU device; no bb23 time needed: the RTX 80
    `RT_TEST_WIN: PASS` (10 lines identical to evidence\rt1\rt_test_rtx8000_20261210.txt, device name aside, incl. the
    trap reported as an error). Also report whether any `libcuda_arc: arg N (q8) rejected` line appears: 64-bit scalars
    ride clSetKernelArgSVMPointer with a non-address value; Intel's CPU runtime accepts that, the GPU driver is unverified.
+3d. cuBLAS R2 (our cublas64_12.dll): `hw\shim\win\run_cublas_test.cmd gpu` -> must print `CUBLAS TEST: PASS (0 failures)` and
+   `refusal StrsmBatched LEFT: status=15`; then `run_cublas_test.cmd gpu --red` must report 8 failures. Report every
+   `e=` value (they are compared with evidence/cublas1/cublas_nv.txt).
 4. Red control, once: corrupt one byte of any one output in a GPU record and re-run compare; it must FAIL.
 5. Report ONE five-field bus message to lane:model_adaptation-lane: per set the compare exit code and the
    BITWISE/WITHIN/DIFFER counts, the GPU device string, the driver version, and the paths of the records. Commit the

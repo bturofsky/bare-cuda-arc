@@ -318,6 +318,24 @@ assert open("hw/rt/registry.txt").read().split()[0] == fb == open("evidence/rt1/
 drop = lambda p: [l for l in open(p).read().splitlines() if not l.startswith("device-name ")]
 assert drop("evidence/rt1/rt_test_win_linux_intel_cpu_runtime_20261210.txt") == drop("evidence/rt1/rt_test_rtx8000_20261210.txt")
 PY
+python3 - <<'PY' && ok "cuBLAS R2: 10/10 llama.cpp-shaped cases within the f64-reference bound on Intel AND on NVIDIA cuBLAS (RTX 8000); red (alpha x1.001) fails 8/10; unused TRSM variant refused (15); all 12 cuBLAS imports defined; Windows bundle hashes match" || bad "cuBLAS R2"
+import hashlib, json, re
+ours = open("evidence/cublas1/cublas_intel.txt").read().splitlines()
+nv = open("evidence/cublas1/cublas_nv.txt").read().splitlines()
+red = open("evidence/cublas1/cublas_intel_red.txt").read().splitlines()
+case = lambda L: [l for l in L if l.startswith("case ")]
+assert len(case(ours)) == 10 and all(l.endswith(" ok") for l in case(ours)) and "CUBLAS TEST: PASS (0 failures)" in ours
+assert len(case(nv)) == 10 and all(l.endswith(" ok") for l in case(nv)) and "CUBLAS TEST: PASS (0 failures)" in nv
+assert sum(l.endswith(" FAIL") for l in case(red)) == 8 and "CUBLAS TEST: FAIL (8 failures)" in red
+assert "refusal StrsmBatched LEFT: status=15" in ours and "refusal StrsmBatched LEFT: status=0" in nv
+imports = [s for s in open("evidence/rt1/ggml_cuda_imports_libggml-cuda-0.15.3.txt").read().split() if s.startswith("cublas")]
+src = set(re.findall(r"EXPORT\s+[\w\s\*]+?\b(cublas\w+)\s*\(", open("shim/libcublas_arc.c").read()))
+assert len(imports) == 12 and set(imports) <= src, sorted(set(imports) - src)
+m = json.load(open("hw/shim/win/MANIFEST_cublas.json"))
+for p in ["hw/shim/win/cublas64_12.dll", "hw/shim/win/cublasLt64_12.dll", "hw/shim/win/cublas_test.exe"]:
+    assert hashlib.sha256(open(p, "rb").read()).hexdigest() == m[p]["sha256"], p
+assert hashlib.sha256(open("hw/shim/cublas_kernels.spv", "rb").read()).hexdigest() == m["build/cublas_kernels.spv"]["sha256"]
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"

@@ -1,0 +1,12 @@
+case Sgemm T,N                  status=0 e=4.430e-04 bound=7.927e-06 FAIL
+case Sgemm N,T beta             status=0 e=4.790e-04 bound=4.828e-06 FAIL
+case GemmEx f16->f32 c32F       status=0 e=3.327e-04 bound=1.550e-05 FAIL
+case GemmEx f16->f16 c16F       status=0 e=1.438e-03 bound=1.270e-01 ok
+case GemmEx bf16->f32 c32F      status=0 e=3.132e-04 bound=1.216e-05 FAIL
+case StridedBatchedEx f16->f32  status=0 e=4.848e-04 bound=5.960e-06 FAIL
+case BatchedEx f16->f16 c16F    status=0 e=1.467e-03 bound=3.320e-02 ok
+case SgemmStridedBatched        status=0 e=6.113e-04 bound=2.921e-06 FAIL
+case SgemmBatched               status=0 e=6.757e-04 bound=2.682e-06 FAIL
+case StrsmBatched R/U/N/NU      status=0 e=4.998e-04 bound=2.980e-06 FAIL
+refusal StrsmBatched LEFT: status=15
+CUBLAS TEST: FAIL (8 failures)
