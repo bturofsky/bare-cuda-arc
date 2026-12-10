@@ -7,6 +7,51 @@
 # lane above is verified hardware-free; nothing here is faked.
 set -uo pipefail
 
+# ---- Windows host: the L0 loader ships with the graphics driver ----------
+if [ -n "${windir:-}" ] || [ -n "${WinDir:-}" ] || [ "${OS:-}" = "Windows_NT" ] || uname -s 2>/dev/null | grep -qi windows; then
+  EXE=""
+  for cand in build/iris-xe/suite1_l0_win.exe ./suite1_l0_win.exe; do
+    [ -f "$cand" ] && EXE="$cand" && break
+  done
+  SPV=""
+  for cand in build/iris-xe/vectorAdd.spv ./vectorAdd.spv; do
+    [ -f "$cand" ] && SPV="$cand" && break
+  done
+  if [ -n "$EXE" ] && [ -n "$SPV" ]; then
+    echo "  Level Zero host detected — running suite 1 (positive + 3 red controls)"
+    rc_total=0
+
+    out=$("$EXE" "$SPV" 2>&1) || rc_total=1
+    echo "$out" | grep -E '^{'
+    echo "$out" | grep -q "SUITE1 PASS" && echo "  positive: PASS" || { echo "  positive: FAIL"; rc_total=1; }
+
+    out=$("$EXE" "$SPV" --red-corrupt 2>&1)
+    echo "$out" | grep -E '^{'
+    echo "$out" | grep -q "RED-1 DETECTED" && echo "  red-1 (corrupted output -> exactly 1 mismatch): DETECTED" || { echo "  red-1: NOT DETECTED"; rc_total=1; }
+
+    out=$("$EXE" "$SPV" --red-wrong-ntid 2>&1)
+    echo "$out" | grep -E '^{'
+    echo "$out" | grep -q "RED-2 DETECTED" && echo "  red-2 (wrong _ntid_x -> visible mismatches): DETECTED" || { echo "  red-2: NOT DETECTED"; rc_total=1; }
+
+    errfile=$(mktemp)
+    "$EXE" "$SPV" --red-badspv 2>"$errfile"
+    if grep -q "InvalidModule" "$errfile"; then
+      echo "  red-3 (invalid .spv -> driver rejects at module create): DETECTED"
+      grep -m1 "InvalidModule" "$errfile" | sed 's/^/    /'
+    else
+      echo "  red-3: NOT DETECTED"; rc_total=1
+    fi
+    rm -f "$errfile"
+
+    if [ "$rc_total" -eq 0 ]; then
+      echo "  SUITE 1 GATE: GREEN — first live execution on Intel hardware verified"
+    else
+      echo "  SUITE 1 GATE: FAILURES ABOVE"
+    fi
+    exit "$rc_total"
+  fi
+fi
+
 CLINFO=""
 for c in clinfo /opt/rocm/bin/clinfo; do command -v "$c" >/dev/null 2>&1 && CLINFO="$c" && break; done
 
