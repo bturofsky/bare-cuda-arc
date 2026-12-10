@@ -1,6 +1,6 @@
 {
  "target": "iris-xe",
- "spirv_max": "1.2",
+ "spirv_max": "1.5",
  "extensions": [
   "SPV_INTEL_subgroups"
  ],
@@ -10,64 +10,64 @@
    "sha256": "69f7268bcee2d4cd938086ee56dc1615887496663fc529fe257013609f005883"
   },
   "blockSum.spv": {
-   "bytes": 5640,
-   "sha256": "d179fe66154b5368e45b408593a7ae276ebe9ab3ee3f90a09b26568779092e16"
+   "bytes": 5656,
+   "sha256": "56632147381e782e75d804722f41af2746e1df06eb82dcd4cccf4c583321c451"
   },
   "dualSum.spv": {
-   "bytes": 2212,
-   "sha256": "0fe558b98be0c9e16c44089b7893b7b0e95ab6463e1145ad81aa1f5ea24281eb"
+   "bytes": 2228,
+   "sha256": "2c514097312ed59c3804fb35cc760d8e29ad0651f2b75b7914ee1b96c9afc354"
   },
   "fatbin_deflate.spv": {
-   "bytes": 1784,
-   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+   "bytes": 1796,
+   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
   },
   "fatbin_real.spv": {
-   "bytes": 1784,
-   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+   "bytes": 1796,
+   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
   },
   "fatbin_zstd.spv": {
-   "bytes": 1784,
-   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+   "bytes": 1796,
+   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
   },
   "multi.spv": {
-   "bytes": 2756,
-   "sha256": "6d899a05ca483be3841a4baaee7efa34585dfd114677f227c9c16e7a2ca90923"
+   "bytes": 2780,
+   "sha256": "198fbb12ce3b412eed273f368da8ab0d279d74616a497a323b5b9e708d1b1130"
   },
   "native_vectorAdd.spv": {
    "bytes": 1364,
    "sha256": "c9a715bd72d73d67b256eed293da74844989efc5259dffd3d24edb85c0399796"
   },
   "scaleLoop.spv": {
-   "bytes": 1976,
-   "sha256": "2c582a602b974b808218492e0f64fc56a5f65889e75eda72079fa6538f8ba1b3"
+   "bytes": 1988,
+   "sha256": "5431f3288e43b31c6bc67aaa566fc0349541cd3d3ff718ae4838cc09fa39301b"
   },
   "sel64Off.spv": {
-   "bytes": 1544,
-   "sha256": "57302184bf0c11142d7585b8e8f208622af4ba457cbbab74ddd43b13eb935dda"
+   "bytes": 1556,
+   "sha256": "b193fa24234772f1a515a966127b323ae32242d2a58ee9a24b4f73c6fbbbf872"
   },
   "selpTest.spv": {
-   "bytes": 1520,
-   "sha256": "d8f24307fdb50ee48e8f6ff1d8e9825a5d3f103d75fc830d56d859ec64d23d90"
+   "bytes": 1532,
+   "sha256": "0b4cb42e51027f9e733507a50ea81488c60c8b8de10f5ec635562fc68687d209"
   },
   "sgemm.spv": {
-   "bytes": 7832,
-   "sha256": "87d8ded285a5f0f90fa429730f00e78e0d7478fb2f37554c6f20335cdac01dea"
+   "bytes": 7896,
+   "sha256": "cb68fb6f213df71ed90ecfbf657580fd65b253b7cd80b7e6fe113f98e2638439"
   },
   "shflTest.spv": {
-   "bytes": 1748,
-   "sha256": "97d0c93bc3ba4e1cd6bdc390bebb502999fce28386e620807ffbbdd7e4821b05"
+   "bytes": 1760,
+   "sha256": "45a8e7b327a8d5d74864742d5ba51f7c0005aacc33b0f70f285f72e597a83ad6"
   },
   "vectorAdd.spv": {
-   "bytes": 1784,
-   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+   "bytes": 1796,
+   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27"
   },
   "warpScan.spv": {
-   "bytes": 3028,
-   "sha256": "584cf7e582ffbcbce39d02475bc27846b03d546c6e77a9567332a72216e7e8f7"
+   "bytes": 3040,
+   "sha256": "6037a51922cfa2e37e714284f46ff4c81a8dcb55a53c634408540655f4a8a0f6"
   },
   "warpSum.spv": {
-   "bytes": 2792,
-   "sha256": "54869766fdfb5592cca7814b6615ae153b29abb629da566e77c53e4d69d4d425"
+   "bytes": 2804,
+   "sha256": "f10ae2423f51d0e59a6eba279fdd6caebe6f61cff150b364beaa026fd4c65ffb"
   }
  }
 }

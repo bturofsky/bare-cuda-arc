@@ -5,6 +5,7 @@
 # Hardware-free. Usage: scripts/build_shim_registry.sh [PTX...]   (default: fixtures/shim/shim_kernels.ptx)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+SPIRV_MAX=${SPIRV_MAX:-$(awk -F= '/^TARGET_SPIRV_MAX/{gsub(/[ \\t]/,"",$2);print $2}' targets/iris-xe.mk)}   # single source: targets/iris-xe.mk
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
 OUT=hw/shim; mkdir -p "$OUT"; T=$(mktemp -d)
 make -s translator/ptx2llvm.bin >/dev/null
@@ -25,8 +26,8 @@ PY
   for kv in $sigs; do k=${kv%%=*}; ./translator/ptx2llvm.bin "$ptx" "$k" > "$T/$k.ll"; lls+=("$T/$k.ll"); done
   "$LLVM_BIN/llvm-link" -S "${lls[@]}" -o "$T/$base.ll"
   "$LLVM_BIN/opt" -O2 -o "$T/$base.opt.ll" "$T/$base.ll" 2>/dev/null
-  llvm-spirv --spirv-max-version=1.2 --spirv-ext=+SPV_INTEL_subgroups "$T/$base.opt.ll" -o "$OUT/$base.spv"
-  spirv-val --target-env spv1.2 "$OUT/$base.spv"
+  llvm-spirv --spirv-max-version=$SPIRV_MAX --spirv-ext=+SPV_INTEL_subgroups "$T/$base.opt.ll" -o "$OUT/$base.spv"
+  spirv-val --target-env spv$SPIRV_MAX "$OUT/$base.spv"
   sha=$(shasum -a 256 "$ptx" 2>/dev/null | cut -d' ' -f1 || sha256sum "$ptx" | cut -d' ' -f1)
   echo "$sha $base.spv $sigs" >> "$OUT/registry.txt"
 done

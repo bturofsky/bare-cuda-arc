@@ -5,8 +5,10 @@
 # nvcc fatbins via arcscan --emit-ptx. Writes hw/suites/MANIFEST.json (sha256, bytes, provenance).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+SPIRV_MAX=${SPIRV_MAX:-$(awk -F= '/^TARGET_SPIRV_MAX/{gsub(/[ \\t]/,"",$2);print $2}' targets/iris-xe.mk)}   # single source: targets/iris-xe.mk
+export SPIRV_MAX
 LLVM_BIN=${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}
-SPV_FLAGS="--spirv-max-version=1.2 --spirv-ext=+SPV_INTEL_subgroups"
+SPV_FLAGS="--spirv-max-version=$SPIRV_MAX --spirv-ext=+SPV_INTEL_subgroups"
 OUT=hw/suites; mkdir -p "$OUT"; T=$(mktemp -d)
 make -s translator/ptx2llvm.bin scan/arcscan >/dev/null
 build() {  # build NAME PTX KERNEL...
@@ -16,7 +18,7 @@ build() {  # build NAME PTX KERNEL...
   if [ ${#lls[@]} -gt 1 ]; then "$LLVM_BIN/llvm-link" -S "${lls[@]}" -o "$T/$name.ll"; else cp "${lls[0]}" "$T/$name.ll"; fi
   "$LLVM_BIN/opt" -O2 -o "$T/$name.opt.ll" "$T/$name.ll" 2>/dev/null
   llvm-spirv $SPV_FLAGS "$T/$name.opt.ll" -o "$OUT/$name.spv"
-  spirv-val --target-env spv1.2 "$OUT/$name.spv"
+  spirv-val --target-env spv$SPIRV_MAX "$OUT/$name.spv"
 }
 S=fixtures/suites
 build vectorAdd  fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi
@@ -34,7 +36,7 @@ build sgemm      $S/sgemm.ptx sgemm          # real nvcc 13.0 -O3 output (cuda/s
 # native-quality hand-written baseline for the GPU-clock performance gate (cl_suites perf)
 "$LLVM_BIN/opt" -O2 -o "$T/native.opt.ll" test/perf_baseline.ll 2>/dev/null
 llvm-spirv $SPV_FLAGS "$T/native.opt.ll" -o "$OUT/native_vectorAdd.spv"
-spirv-val --target-env spv1.2 "$OUT/native_vectorAdd.spv"
+spirv-val --target-env spv$SPIRV_MAX "$OUT/native_vectorAdd.spv"
 for fb in real zstd deflate; do
   ./scan/arcscan fixtures/vectorAdd.$fb.fatbin --emit-ptx "$T/$fb.ptx" >/dev/null
   build "fatbin_$fb" "$T/$fb.ptx" _Z9vectorAddPKfS0_Pfi
@@ -42,7 +44,7 @@ done
 rm -rf "$T"
 python3 - <<'PY'
 import hashlib, json, os
-d = "hw/suites"; m = {"target": "iris-xe", "spirv_max": "1.2", "extensions": ["SPV_INTEL_subgroups"], "files": {}}
+d = "hw/suites"; m = {"target": "iris-xe", "spirv_max": os.environ["SPIRV_MAX"], "extensions": ["SPV_INTEL_subgroups"], "files": {}}
 for f in sorted(os.listdir(d)):
     if f.endswith(".spv"):
         b = open(os.path.join(d, f), "rb").read()

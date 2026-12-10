@@ -18,7 +18,7 @@ if [ -n "${windir:-}" ] || [ -n "${WinDir:-}" ] || [ "${OS:-}" = "Windows_NT" ] 
     [ -f "$cand" ] && SPV="$cand" && break
   done
   if [ -n "$EXE" ] && [ -n "$SPV" ]; then
-    echo "  Level Zero host detected — running suite 1 (positive + 3 red controls)"
+    echo "  Level Zero host detected — running suite 1 (positive + 4 red controls)"
     rc_total=0
 
     out=$("$EXE" "$SPV" 2>&1) || rc_total=1
@@ -42,6 +42,21 @@ if [ -n "${windir:-}" ] || [ -n "${WinDir:-}" ] || [ "${OS:-}" = "Windows_NT" ] 
       echo "  red-3: NOT DETECTED"; rc_total=1
     fi
     rm -f "$errfile"
+
+    # red-4: the committed pre-fix artifact (tid.x lowered to the GLOBAL id, the bug fixed in bd48e88) must produce
+    # wrong answers on the device; if it passes, the multi-group launch is not exercising the threadIdx lowering.
+    PRE=hw/iris-xe/vectorAdd_prefix.spv
+    if [ -f "$PRE" ]; then
+      out=$("$EXE" "$PRE" 2>&1)
+      echo "$out" | grep -E '^{'
+      if echo "$out" | grep -qE "SUITE1 FAIL: [1-9][0-9]* mismatches"; then
+        echo "  red-4 (pre-fix tid.x -> global id artifact -> wrong answers on hardware): DETECTED"
+      else
+        echo "  red-4: NOT DETECTED (pre-fix artifact passed or did not run)"; rc_total=1
+      fi
+    else
+      echo "  red-4: $PRE missing"; rc_total=1
+    fi
 
     if [ "$rc_total" -eq 0 ]; then
       echo "  SUITE 1 GATE: GREEN — first live execution on Intel hardware verified"

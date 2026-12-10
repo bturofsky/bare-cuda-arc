@@ -201,6 +201,18 @@ t = open("evidence/shim_same_binary_20261210.txt").read()
 h = [l for l in t.splitlines() if l.startswith("HASHES")]
 assert len(h) == 2 and h[0] == h[1] and t.count("SHIM SUITE: PASS") == 2 and "Quadro RTX 8000" in t and "Bare CUDA Arc" in t
 PY
+python3 - <<'PY' && ok "SPIR-V cap 1.5 (single source iris-xe.mk): recorded re-run on the 1.4 artifacts — A/B 12/12 bitwise vs RTX 8000, suite 1 PASS with R3 intact-control + R4, 13/13 suites" || bad "SPIR-V 1.5-cap re-verification record"
+import hashlib, json, re
+assert re.search(r"^TARGET_SPIRV_MAX\s*=\s*1\.5$", open("targets/iris-xe.mk").read(), re.M)
+for d in ("hw/suites", "hw/iris-xe"): assert json.load(open(d + "/MANIFEST.json"))["spirv_max"] == "1.5"
+a = json.load(open("evidence/ab_rtx8000_20261210.json")); b = json.load(open("evidence/ab_intel_cpu_runtime_spv14_20261210.json"))
+assert len(a["cases"]) == 12 and all(a["cases"][k]["sha256"] == b["cases"][k]["sha256"] for k in a["cases"])
+s = json.load(open("evidence/suite1_intel_cpu_runtime_spv14_20261210.json"))
+assert s["verdict"].startswith("PASS") and s["R3_truncated_spv"]["rejected"] and s["R3_truncated_spv"]["control_intact_accepted"]
+assert s["R4_prefix_artifact"]["mismatches"] > 0 and s["R4_prefix_artifact"]["sha256"] == hashlib.sha256(open("hw/iris-xe/vectorAdd_prefix.spv", "rb").read()).hexdigest()
+r = json.load(open("evidence/suites_intel_cpu_runtime_spv14_20261210.json"))
+assert len(r["suites"]) == 13 and all(x["ok"] for x in r["suites"].values()) and r["passed"] == 13
+PY
 python3 - <<'PY' && ok "Windows build: nvcuda.dll (37 exports, OpenCL loaded at run time) + shim_suite.exe linked to nvcuda.dll; MANIFEST sha256 matches" || bad "Windows shim bundle (hw/shim/win)"
 import hashlib, json, re
 m = json.load(open("hw/shim/win/MANIFEST.json"))["files"]

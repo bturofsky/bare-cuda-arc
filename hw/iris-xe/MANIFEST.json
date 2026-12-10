@@ -1,16 +1,16 @@
 {
  "target": "iris-xe",
- "spirv_max": "1.2",
+ "spirv_max": "1.5",
  "kernel": "_Z9vectorAddPKfS0_Pfi",
  "files": {
   "vectorAdd.spv": {
-   "bytes": 1784,
-   "sha256": "9ead8be791da6c8426ca7f060139d5b9f796218680e903e21d34fb44b442a4d2",
+   "bytes": 1796,
+   "sha256": "6603c36993d2e66af8db8b1f8a3d4735153bf04272465e590b789e6cc1b0ba27",
    "provenance": "translator HEAD (tid.x -> get_local_id)"
   },
   "vectorAdd_prefix.spv": {
-   "bytes": 1784,
-   "sha256": "898e3b924733e03527e2626e640c340d8afbbb75b8b30ba9130b90a3d25f7583",
+   "bytes": 1796,
+   "sha256": "7c97a213a8b59c491be60129d50fc070befcdeaceba2a1fc858006ab6a8d91d0",
    "provenance": "translator HEAD with ONLY tid.x reverted to the global id \u2014 must FAIL multi-group (R4)"
   }
  }

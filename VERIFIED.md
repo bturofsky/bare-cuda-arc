@@ -304,8 +304,34 @@ laptop clone *before* it merged origin/main (its diverged 670a3c5 lineage). Read
   `clCreateProgramWithIL` on this driver is UNTESTED; cl_suites.py, ab_run.py and libcuda_arc (nvcuda.dll) all use
   that path, so the Iris Xe gate (KP MODEL_ADAPTATION-18) decides it. If it fails, the remedy is a Level Zero
   backend for those tools, not a different SPIR-V form.
-- The SPIR-V cap in targets/iris-xe.mk is still 1.2 although the device reports SPIR-V 1.5; raise it only with a
-  rebuild + re-run on the device.
+- SPIR-V cap: raised to the device's 1.5 in section 16 (artifacts now SPIR-V 1.4), re-verified on Intel's runtime.
 - "make test = 32/32" was the laptop lineage's count; main's harness is 54/54 at 971715e + this fix.
 - Suite 1 here is N = 1000 over 16 work-groups (multi-group, so it exercises the threadIdx fix), not the 1,000,003
-  of tools/cl_host.py; the pre-fix (R4) control was not run on the GPU.
+  of tools/cl_host.py; the pre-fix (R4) control was not run on the GPU -- now wired into both GPU paths (section 16).
+
+## 16. 2026-12-10 — SPIR-V cap raised to the device's 1.5; pre-fix control (R4) wired into the GPU gate
+
+**Cap.** `targets/iris-xe.mk` `TARGET_SPIRV_MAX` is now 1.5 (the laptop probe read `CL_DEVICE_IL_VERSION` SPIR-V_1.5,
+section 15) and is the single source for every build script and `spirv-val --target-env`
+(`build_suites.sh`, `build_shim_registry.sh`, `build_iris_hw_bundle.sh`; manifests record it). Measured, not assumed:
+with the higher cap llvm-spirv emits **SPIR-V 1.4** for 16 of 19 artifacts (was 1.0/1.1), so every artifact changed
+and everything was re-run on Intel's OpenCL runtime (bb23 CPU device, which accepts SPIR-V 1.0-1.4):
+- suite 1 (`cl_host.py run`, N = 1,000,003, 3,907 groups): 0 mismatches; R1 exactly 1; R2 499,968; R3 rejected;
+  R4 pre-fix artifact 499,968 mismatches -> PASS (`evidence/suite1_intel_cpu_runtime_spv14_20261210.json`)
+- `cl_suites.py`: 13/13 PASS, perf ratio 1.073x (`evidence/suites_intel_cpu_runtime_spv14_20261210.json`)
+- bitwise A/B vs the Quadro RTX 8000 record: **12/12 cases identical**, incl. SGEMM 512^3
+  (`evidence/ab_intel_cpu_runtime_spv14_20261210.json`)
+- `shim_suite` through `libcuda_arc`: PASS, the same five output hashes as section 12 (registry key unchanged).
+
+**R3 widened (found by this rebuild).** With 1.4 modules Intel's CPU runtime *builds* a half-truncated module
+(rc 0) but exposes no kernel (`clCreateKernel` -46); with the 1.0/1.1 modules it aborted at build. R3 now counts a
+refusal at build, a process abort, or no creatable kernel as "rejected", and carries a control: the same probe must
+ACCEPT the intact module (`control_intact_accepted`), so R3 cannot be a constant.
+
+**R4 on the GPU.** The pre-fix build script had silently stopped applying (its patch targeted a translator form that
+no longer exists; `build_iris_hw_bundle.sh` exited 1). Repaired: the patch swaps only `%tid.x` to `get_global_id`
+(verified: fixed artifact 0 GlobalInvocationId / 7 LocalInvocationId refs, pre-fix 7 / 0). Both GPU paths now run it:
+`cl_host.py run --prefix-spv hw/iris-xe/vectorAdd_prefix.spv` (OpenCL) and `scripts/verify_arc.sh` red-4 (Level Zero:
+the pre-fix artifact must print `SUITE1 FAIL: <n>=1+ mismatches`).
+**Not yet executed on the Iris Xe:** the 1.4 artifacts and red-4 on the GPU are part of the pending laptop gate.
+

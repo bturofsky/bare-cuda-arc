@@ -8,7 +8,7 @@
       N not a multiple of the work-group size), compare EVERY element against CPU truth. Red controls:
         R1 corrupt one host-side element after readback -> the checker must report exactly 1 mismatch
         R2 wrong _ntid_x (2x the real work-group size) -> must produce mismatches (blockDim-as-data is load-bearing)
-        R3 truncated SPIR-V -> program creation/build must FAIL with an OpenCL error code
+        R3 truncated SPIR-V -> must be refused (build error, process abort, or no creatable kernel); intact module accepted
         R4 (optional, --prefix-spv) the pre-2026-12-10 artifact (tid.x -> get_global_id) must FAIL on multi-group
            launches — the translator bug the fix removed, shown on hardware
       Every launch writes one provenance receipt line (A1 contract):
@@ -245,21 +245,33 @@ def main(argv):
     got3, rec3 = R.vector_add(prog, A, B, a.n, a.wg, 2 * a.wg, sha); receipts.append(rec3)
     res["R2_wrong_ntid_x"] = {"mismatches": mismatches(got3, A, B)}
     R.cl.clReleaseProgram(prog)
-    # R3 truncated module must be rejected. Some runtimes abort the whole process on malformed IL instead of
-    # returning an error code, so build it in a child process: an error code OR a crash both count as "rejected".
+    # R3 truncated module must be rejected. Runtimes differ in WHERE they refuse it: an error code at build, an abort
+    # of the whole process, or a "successful" build of the readable prefix that exposes no kernel (Intel's CPU runtime
+    # on SPIR-V 1.4: build rc 0, clCreateKernel -46). Any of the three counts as rejected; a kernel that can be
+    # created from the truncated image does not. Probed in a child process. Control: the SAME probe on the intact
+    # module must ACCEPT it, otherwise "rejected" would be a constant.
     import subprocess, tempfile
-    with tempfile.NamedTemporaryFile(suffix=".spv", delete=False) as tf:
-        tf.write(spv[: len(spv) // 2]); trunc = tf.name
-    child = ("import sys; sys.path.insert(0, %r); import cl_host as H; cl = H.CL(); "
-             "d = cl.gpu(%d); R = H.Runner(cl, d); p, rc, log = R.build(open(%r, 'rb').read()); print(rc)"
-             % (os.path.dirname(os.path.abspath(__file__)), CL_DEVICE_TYPE_CPU if a.device == "cpu" else CL_DEVICE_TYPE_GPU, trunc))
-    cp = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=300)
-    os.unlink(trunc)
-    out_rc = cp.stdout.strip().splitlines()[-1] if cp.stdout.strip() else ""
-    rc3 = int(out_rc) if out_rc.lstrip("-").isdigit() else None
-    res["R3_truncated_spv"] = {"rc": rc3 if rc3 is not None else f"process exit {cp.returncode}",
-                               "rejected": (rc3 not in (None, 0)) or (rc3 is None and cp.returncode != 0),
-                               "stderr_tail": cp.stderr[-200:]}
+    def probe_module(blob):
+        with tempfile.NamedTemporaryFile(suffix=".spv", delete=False) as tf:
+            tf.write(blob); path = tf.name
+        child = ("import sys, ctypes as C; sys.path.insert(0, %r); import cl_host as H; cl = H.CL(); "
+                 "d = cl.gpu(%d); R = H.Runner(cl, d); p, rc, log = R.build(open(%r, 'rb').read()); kr = 'n/a'\n"
+                 "if rc == 0:\n e = C.c_int32(0); cl.clCreateKernel(p, H.KERNEL.encode(), C.byref(e)); kr = e.value\n"
+                 "print(rc, kr)"
+                 % (os.path.dirname(os.path.abspath(__file__)), CL_DEVICE_TYPE_CPU if a.device == "cpu" else CL_DEVICE_TYPE_GPU, path))
+        cp = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=300)
+        os.unlink(path)
+        last = cp.stdout.strip().splitlines()[-1].split() if cp.stdout.strip() else []
+        build_rc = int(last[0]) if last and last[0].lstrip("-").isdigit() else None
+        kernel_rc = int(last[1]) if len(last) > 1 and last[1].lstrip("-").isdigit() else None
+        if build_rc is None:
+            return {"build_rc": f"process exit {cp.returncode}", "kernel_rc": None, "rejected": cp.returncode != 0,
+                    "stage": "process", "stderr_tail": cp.stderr[-200:]}
+        rejected = build_rc != 0 or kernel_rc != 0
+        return {"build_rc": build_rc, "kernel_rc": kernel_rc, "rejected": rejected,
+                "stage": "build" if build_rc != 0 else ("kernel" if kernel_rc != 0 else "accepted")}
+    res["R3_truncated_spv"] = probe_module(spv[: len(spv) // 2])
+    res["R3_truncated_spv"]["control_intact_accepted"] = not probe_module(spv)["rejected"]
     # R4 pre-fix artifact on hardware
     if a.prefix_spv:
         pspv = open(a.prefix_spv, "rb").read(); psha = hashlib.sha256(pspv).hexdigest()
@@ -275,7 +287,7 @@ def main(argv):
             f.write(json.dumps(r) + "\n")
     res["receipts_valid"] = all(receipt_ok(r) for r in receipts) and len(receipts) >= 2
     ok = (res["pass_launch"]["mismatches"] == 0 and res["R1_corrupt_one"]["mismatches"] == 1
-          and res["R2_wrong_ntid_x"]["mismatches"] > 0 and res["R3_truncated_spv"]["rejected"]
+          and res["R2_wrong_ntid_x"]["mismatches"] > 0 and res["R3_truncated_spv"]["rejected"] and res["R3_truncated_spv"]["control_intact_accepted"]
           and res["receipts_valid"]
           and ("R4_prefix_artifact" not in res or res["R4_prefix_artifact"].get("mismatches", 1) > 0))
     where = "Intel GPU hardware" if a.device == "gpu" else "Intel CPU OpenCL runtime (functional pre-check, not the GPU gate)"
