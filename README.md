@@ -24,7 +24,7 @@ unsupported.
                                    v  [ translator ]
                  PTX subset -> LLVM IR (spir64-unknown-unknown, OpenCL kernel)
                      spir_kernel, params addrspace(1) = CrossWorkgroup
-                     get_global_id / get_group_id builtins, _ntid_x as data
+                     get_local_id / get_group_id builtins, _ntid_x as data
                                    |
                                    v  [ LLVM AOT pipeline ]
                        opt -O2  ->  llvm-spirv

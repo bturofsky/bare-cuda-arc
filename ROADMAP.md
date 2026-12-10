@@ -17,6 +17,18 @@ VERIFIED.md with live measurements.
 
 ## Phase 2 (next): the hardware gate on the Arc host
 
+### 2026-12-10 — first live Intel host: Iris Xe (Gen12LP), suite 1 staged
+- [x] Translator fix: `%tid.x` -> `get_local_id(0)` (was `get_global_id`, which double-counted the block offset
+      on every multi-block launch; single-block fixtures hid it). Same fix in bare-cuda-adreno.
+- [x] `targets/iris-xe.mk` (SPIR-V capped at 1.2 until the live probe reads CL_DEVICE_IL_VERSION).
+- [x] `tools/cl_host.py`: stdlib + ctypes against the vendor OpenCL ICD (no installs): device probe, suite 1
+      (N = 1,000,003 over 3,907 work-groups, every element vs CPU truth), red controls R1 corrupted element,
+      R2 wrong `_ntid_x`, R3 truncated SPIR-V, R4 pre-fix artifact must fail; per-launch A1 receipts.
+- [x] `hw/iris-xe/` bundle (`scripts/build_iris_hw_bundle.sh`, sha256 manifest).
+- [ ] Run on the Iris Xe laptop; record the probe + result in VERIFIED.md (not claimed until it runs).
+- [ ] Then, following Bare CUDA Metal's ladder: bar.sync + shared-memory reductions, warp shuffles (sub-groups),
+      atomics, then cuBLAS GEMM mapped to oneMKL, each element-verified and compared against the RTX 8000.
+
 Trigger: a Linux host with intel-compute-runtime + clinfo + Level Zero.
 
 - [x] **program-binary ISA cache (shipped — family F4/A2):**

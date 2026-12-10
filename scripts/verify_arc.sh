@@ -21,6 +21,11 @@ fi
 
 GPU=$("$CLINFO" 2>/dev/null | grep -m1 "Device Name" || echo unknown)
 echo "  OpenCL host detected — GPU: $GPU"
+if echo "$GPU" | grep -qi "intel" && command -v python3 >/dev/null 2>&1; then
+  echo "  running suite 1 (tools/cl_host.py) on the live Intel device"
+  python3 tools/cl_host.py run --spv hw/iris-xe/vectorAdd.spv --prefix-spv hw/iris-xe/vectorAdd_prefix.spv --out build/hw-gate
+  exit $?
+fi
 echo "  planned suites (ROADMAP phase 2):"
 echo "    1. host-load: clCreateProgramWithIL of build/arc-a770/vectorAdd.spv +"
 echo "       clSetKernelArg + launch, element-verified vs CPU truth"

@@ -87,7 +87,7 @@ aot: translator/ptx2llvm.bin $(BUILD)
 	@./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > $(BUILD)/vectorAdd.ll
 	@$(OPT) -O2 -o $(BUILD)/vectorAdd.opt.ll $(BUILD)/vectorAdd.ll 2>$(BUILD)/opt.log; \
 	rc=$$?; grep -v "failed to create target machine" $(BUILD)/opt.log || true; exit $$rc
-	@$(SPIRV_T) $(BUILD)/vectorAdd.opt.ll -o $(BUILD)/vectorAdd.spv
+	@$(SPIRV_T) $(if $(TARGET_SPIRV_MAX),--spirv-max-version=$(TARGET_SPIRV_MAX)) $(BUILD)/vectorAdd.opt.ll -o $(BUILD)/vectorAdd.spv
 	@$(SPIRV_V) --target-env $(TARGET_SPIRV_ENV) $(BUILD)/vectorAdd.spv
 	@bash test/validate_spv.sh $(SPIRV_D) $(BUILD)/vectorAdd.spv \
 	    "$(TARGET_NAME)" "$(TARGET_GPU)" "$(TARGET_SPIRV_ENV)" "_Z9vectorAddPKfS0_Pfi"

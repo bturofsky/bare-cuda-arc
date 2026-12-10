@@ -46,7 +46,7 @@ referenced by integer id — no name aliasing.
 |---|---|
 | kernel pointer params | `ptr addrspace(1)` → CrossWorkgroup |
 | `ld.param.u64 %rd, [p]` | `ptrtoint ptr addrspace(1) %p to i64` → slot |
-| `mov.u32 %r, %tid.x` | `call spir_func i32 @_Z13get_global_idj(i32 0)` |
+| `mov.u32 %r, %tid.x` | `call spir_func i32 @_Z12get_local_idj(i32 0)` (2026-12-10 fix: was `get_global_id`, which double-counted the block offset for multi-block launches) |
 | `mov.u32 %r, %ctaid.x` | `call spir_func i32 @_Z12get_group_idj(i32 0)` |
 | `mov.u32 %r, %ntid.x` | implicit trailing kernel argument `_ntid_x` (family calling convention) |
 | `mad.lo.s32` | exact `OpIMul i32` + `OpIAdd i32` |
@@ -59,7 +59,7 @@ referenced by integer id — no name aliasing.
 | `ret` | `OpReturn` / `OpFunctionEnd` |
 | kernel definition | `define spir_kernel void @<name>(...)` → `OpEntryPoint Kernel` |
 
-**Builtin imports:** the OpenCL builtins (`get_global_id`,
+**Builtin imports:** the OpenCL builtins (`get_local_id`,
 `get_group_id`) are emitted as SPIR 1.2-convention imported-linkage
 functions — the form intel-compute-runtime resolves natively and the
 official translator round-trips (`llvm-spirv -r` proven in the gate).

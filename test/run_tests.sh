@@ -74,7 +74,8 @@ done
 
 # structural spot-checks on the artifact
 spirv-dis build/arc-a770/va.spv > build/va.spvasm 2>/dev/null
-grep -q "get_global_id" build/va.spvasm && ok "work-item builtin present (tid.x lane)" || bad "get_global_id missing"
+grep -q "get_local_id" build/va.spvasm && ok "tid.x lowers to get_local_id (position within the block)" || bad "get_local_id missing"
+! grep -q "get_global_id" build/va.spvasm && ok "no get_global_id on the tid.x path (would double-count the block offset)" || bad "get_global_id present: blockIdx*blockDim + get_global_id double-counts"
 grep -q "CrossWorkgroup" build/va.spvasm && ok "global storage = CrossWorkgroup" || bad "storage class wrong"
 
 # negative: validator must reject a non-SPIR-V file
@@ -125,6 +126,16 @@ elif echo "$out" | grep -q "ISA CACHE PENDING"; then
 else
   bad "isa_cache rc=$rc out=[$out]"
 fi
+
+hr "iris-xe live-gate bundle + host logic (hardware-free)"
+python3 test/test_cl_host_logic.py >/dev/null && ok "cl_host verdict logic: checker fails on 1 corrupted element, receipts validated" || bad "cl_host verdict logic"
+python3 - <<'PY' && ok "hw/iris-xe MANIFEST sha256 matches both artifacts" || bad "hw/iris-xe MANIFEST mismatch"
+import hashlib, json
+m = json.load(open("hw/iris-xe/MANIFEST.json"))
+assert all(hashlib.sha256(open("hw/iris-xe/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+PY
+spirv-dis hw/iris-xe/vectorAdd.spv | grep -q get_global_id && bad "fixed iris-xe artifact still uses get_global_id" || ok "fixed iris-xe artifact: no get_global_id"
+spirv-dis hw/iris-xe/vectorAdd_prefix.spv | grep -q get_global_id && ok "R4 pre-fix artifact carries the old get_global_id lowering (must fail on hardware)" || bad "R4 artifact is not the pre-fix lowering"
 
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"

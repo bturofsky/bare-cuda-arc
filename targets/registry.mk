@@ -10,7 +10,7 @@
 #   make TARGET=arc-a770 aot      override for one invocation
 #   TARGET unset          the persisted .target choice (default: arc-a770)
 
-TARGETS = arc-a770 arc-b580 flex-170
+TARGETS = arc-a770 arc-b580 flex-170 iris-xe
 
 # The primary workstation target: Arc A770 16GB (Xe-HPG).
 DEFAULT_TARGET = arc-a770
