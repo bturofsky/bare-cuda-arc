@@ -98,6 +98,8 @@ typedef struct {
   /* device printf: register -> module symbol it holds (format-string tracking); the pending call's state */
   struct { char reg[32]; char sym[128]; } regsym[64]; int nregsym;
   char pf_fmt[128]; int pf_args, uses_printf;
+  int ftz;                        /* current statement is .ftz: flush f32 subnormal inputs/outputs to signed 0 */
+  unsigned uses_intr;             /* intrinsic / builtin declarations needed (bitmask) */
   const char *ptx;
 
   /* .local per-thread arrays (__local_depotN): one private alloca each; their addresses are carried as i64 */
@@ -239,7 +241,7 @@ static long long imm_value(const char *o) {
   return strtoll(o, NULL, 0);
 }
 
-static int get_val(ctx *c, const char *o, const char *want) {
+static int get_val_core(ctx *c, const char *o, const char *want) {
   if (o[0] == '%') {
     if (!strncmp(o, "%tid.", 5) || !strncmp(o, "%ctaid.", 7) || !strncmp(o, "%ntid.", 6) || !strncmp(o, "%nctaid.", 8) ||
         !strcmp(o, "%laneid")) {
@@ -306,7 +308,7 @@ static int get_val(ctx *c, const char *o, const char *want) {
   return -1;
 }
 
-static int put_val(ctx *c, const char *dst, const char *have, int v) {
+static int put_val_core(ctx *c, const char *dst, const char *have, int v) {
   const char *ty = slot_type_of(c, dst);
   if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported destination register: %s", dst); return -1; }
   if (!strcmp(ty, have)) { slot_store(c, dst, ty, v); return 0; }
@@ -319,6 +321,24 @@ static int put_val(ctx *c, const char *dst, const char *have, int v) {
   else { snprintf(c->fail, sizeof(c->fail), "cannot store %s into %s register %s", have, ty, dst); return -1; }
   slot_store(c, dst, ty, r);
   return 0;
+}
+
+/* f32 flush-to-zero exactly as NVIDIA's .ftz: a subnormal becomes a zero of the same sign */
+static int ftz_flush(ctx *c, int v) {
+  int t0 = c->tmp; c->tmp += 6;
+  sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n  %%t%d = and i32 %%t%d, 2139095040\n  %%t%d = icmp eq i32 %%t%d, 0\n"
+         "  %%t%d = and i32 %%t%d, -2147483648\n  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n  %%t%d = bitcast i32 %%t%d to float\n",
+         t0, v, t0 + 1, t0, t0 + 2, t0 + 1, t0 + 3, t0, t0 + 4, t0 + 2, t0 + 3, t0, t0 + 5, t0 + 4);
+  return t0 + 5;
+}
+static int get_val(ctx *c, const char *o, const char *want) {
+  int v = get_val_core(c, o, want);
+  if (v >= 0 && c->ftz && !strcmp(want, "float")) v = ftz_flush(c, v);
+  return v;
+}
+static int put_val(ctx *c, const char *dst, const char *have, int v) {
+  if (c->ftz && !strcmp(have, "float")) v = ftz_flush(c, v);
+  return put_val_core(c, dst, have, v);
 }
 
 /* type suffix of an opcode (.s32/.u32/.b32 -> i32, .s64/.u64/.b64 -> i64, .f32 -> float) */
@@ -518,7 +538,7 @@ static int printf_layout(const unsigned char *f, int n, int *soff, int *ns) {
 /* ---- statement executor ---------------------------------------------------------
    ops[0] is the opcode; ops[1..] are its operands (comma/space split).
    returns 0 ok, 1 terminator emitted, 2 hard-fail (c->fail set). */
-static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
+static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
   const char *op = tok[0];
   const char *o1 = ntok > 1 ? tok[1] : "";
   const char *o2 = ntok > 2 ? tok[2] : "";
@@ -580,6 +600,41 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
       sb_put(&c->out, "  %%t%d = add i32 %%%s, 0\n", v, c->params[pi].name);
     }
     CK(put_val(c, o1, ty, v));
+    return 0;
+  }
+
+  /* ---- packed vector moves: mov.bW d, {a, b[, ...]}  /  mov.bW {a, b[, ...]}, s ------------------------- */
+  if (!strncmp(op, "mov.b", 5) && ntok >= 4 && (strchr(o1, '{') || strchr(o2, '{'))) {
+    const char *ty = op_type(op);
+    if (!ty) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+    int W = tybits(ty), unpack = strchr(o1, '{') != NULL;
+    char el[4][TOKLEN]; int ne = 0;
+    for (int k = unpack ? 1 : 2; k < (unpack ? ntok - 1 : ntok) && ne < 4; k++) {
+      char *s = tok[k]; while (*s == '{') s++;
+      snprintf(el[ne], TOKLEN, "%s", s); char *e = strchr(el[ne], '}'); if (e) *e = 0;
+      if (el[ne][0]) ne++;
+    }
+    if (ne != 2 && ne != 4) { snprintf(c->fail, sizeof(c->fail), "vector mov with %d elements", ne); return 2; }
+    int ew = W / ne; char ety[8]; snprintf(ety, sizeof ety, "i%d", ew);
+    if (unpack) {
+      int s = get_val(c, tok[ntok - 1], ty); CK(s);
+      for (int k = 0; k < ne; k++) {
+        if (!strcmp(el[k], "_")) continue;
+        int sh = c->tmp++, tr = c->tmp++;
+        sb_put(&c->out, "  %%t%d = lshr %s %%t%d, %d\n  %%t%d = trunc %s %%t%d to %s\n", sh, ty, s, k * ew, tr, ty, sh, ety);
+        CK(put_val(c, el[k], ety, tr));
+      }
+    } else {
+      int acc = c->tmp++; sb_put(&c->out, "  %%t%d = add %s 0, 0\n", acc, ty);
+      for (int k = 0; k < ne; k++) {
+        int v = get_val(c, el[k], ety); CK(v);
+        int z = c->tmp++, sh = c->tmp++, o = c->tmp++;
+        sb_put(&c->out, "  %%t%d = zext %s %%t%d to %s\n  %%t%d = shl %s %%t%d, %d\n  %%t%d = or %s %%t%d, %%t%d\n",
+               z, ety, v, ty, sh, ty, z, k * ew, o, ty, acc, sh);
+        acc = o;
+      }
+      CK(put_val(c, o1, ty, acc));
+    }
     return 0;
   }
 
@@ -793,6 +848,203 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
     return 0;
   }
 
+  /* ---- milestone 2c: float min/max (NVIDIA: NaN -> the other operand, both NaN -> 0x7fffffff, -0 < +0) ---------- */
+  if ((!strcmp(op, "min.f32") || !strcmp(op, "max.f32"))) {
+    int mx = op[1] == 'a';
+    int a = get_val(c, o2, "float"); CK(a);
+    int b = get_val(c, o3, "float"); CK(b);
+    int t0 = c->tmp; c->tmp += 14;
+    sb_put(&c->out, "  %%t%d = fcmp %s float %%t%d, %%t%d\n  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n",
+           t0, mx ? "ogt" : "olt", a, b, t0 + 1, t0, a, b);
+    sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n  %%t%d = bitcast float %%t%d to i32\n  %%t%d = %s i32 %%t%d, %%t%d\n"
+           "  %%t%d = bitcast i32 %%t%d to float\n  %%t%d = fcmp oeq float %%t%d, %%t%d\n  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n",
+           t0 + 2, a, t0 + 3, b, t0 + 4, mx ? "and" : "or", t0 + 2, t0 + 3, t0 + 5, t0 + 4, t0 + 6, a, b, t0 + 7, t0 + 6, t0 + 5, t0 + 1);
+    sb_put(&c->out, "  %%t%d = fcmp uno float %%t%d, %%t%d\n  %%t%d = fcmp uno float %%t%d, %%t%d\n"
+           "  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n"
+           "  %%t%d = and i1 %%t%d, %%t%d\n  %%t%d = bitcast i32 2147483647 to float\n  %%t%d = select i1 %%t%d, float %%t%d, float %%t%d\n",
+           t0 + 8, a, a, t0 + 9, b, b, t0 + 10, t0 + 8, b, t0 + 7, t0 + 11, t0 + 9, a, t0 + 10, t0 + 12, t0 + 8, t0 + 9,
+           t0 + 13, t0 + 14, t0 + 12, t0 + 13, t0 + 11);
+    c->tmp = t0 + 15;
+    CK(put_val(c, o1, "float", t0 + 14));
+    return 0;
+  }
+  if (!strcmp(op, "abs.f32") || !strcmp(op, "neg.f32")) {
+    int a = get_val(c, o2, "float"); CK(a);
+    int b = c->tmp++, r = c->tmp++, f = c->tmp++;
+    sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n  %%t%d = %s i32 %%t%d, %s\n  %%t%d = bitcast i32 %%t%d to float\n",
+           b, a, r, op[0] == 'a' ? "and" : "xor", b, op[0] == 'a' ? "2147483647" : "-2147483648", f, r);
+    CK(put_val(c, o1, "float", f));
+    return 0;
+  }
+  if (!strcmp(op, "neg.s32") || !strcmp(op, "neg.s64")) {
+    const char *ty = op_type(op);
+    int a = get_val(c, o2, ty); CK(a);
+    int r = c->tmp++; sb_put(&c->out, "  %%t%d = sub %s 0, %%t%d\n", r, ty, a);
+    CK(put_val(c, o1, ty, r));
+    return 0;
+  }
+  /* approximate math (NVIDIA's MUFU approximations are undocumented): lowered to the target's builtins; checked
+     against NVIDIA's documented error bounds, NOT bitwise */
+  {
+    static const struct { const char *ptx, *call; int bit; } ap[] = {
+      { "ex2.approx.f32", "@llvm.exp2.f32", 1 }, { "lg2.approx.f32", "@llvm.log2.f32", 2 }, { "sqrt.approx.f32", "@llvm.sqrt.f32", 4 },
+      { "sin.approx.f32", "@llvm.sin.f32", 8 }, { "cos.approx.f32", "@llvm.cos.f32", 16 }, { "tanh.approx.f32", "spir_func @_Z4tanhf", 32 },
+      { "rsqrt.approx.f32", "spir_func @_Z5rsqrtf", 64 }, { "ex2.approx.ftz.f32", "@llvm.exp2.f32", 1 },
+    };
+    for (size_t i = 0; i < sizeof ap / sizeof ap[0]; i++) {
+      if (strcmp(op, ap[i].ptx)) continue;
+      int a = get_val(c, o2, "float"); CK(a);
+      int r = c->tmp++; c->uses_intr |= ap[i].bit;
+      const char *sp = strchr(ap[i].call, ' ');
+      sb_put(&c->out, "  %%t%d = call %sfloat %s(float %%t%d)\n", r, sp ? "spir_func " : "", sp ? sp + 1 : ap[i].call, a);
+      CK(put_val(c, o1, "float", r));
+      return 0;
+    }
+  }
+  if (!strcmp(op, "rcp.approx.f32") || !strcmp(op, "div.approx.f32") || !strcmp(op, "div.full.f32")) {
+    int a, b;
+    if (op[0] == 'r') { a = c->tmp++; sb_put(&c->out, "  %%t%d = bitcast i32 1065353216 to float\n", a); b = get_val(c, o2, "float"); CK(b); }
+    else { a = get_val(c, o2, "float"); CK(a); b = get_val(c, o3, "float"); CK(b); }
+    int r = c->tmp++; sb_put(&c->out, "  %%t%d = fdiv float %%t%d, %%t%d\n", r, a, b);
+    CK(put_val(c, o1, "float", r));
+    return 0;
+  }
+  /* ---- byte / bit ops ------------------------------------------------------------------------------------ */
+  if (!strcmp(op, "prmt.b32")) {        /* default mode: 4 selector nibbles pick bytes of {b:a}; bit 3 = sign-replicate */
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int s = get_val(c, o4, "i32"); CK(s);
+    int za = c->tmp++, zb = c->tmp++, sb = c->tmp++, cat = c->tmp++, acc = c->tmp++;
+    sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = shl i64 %%t%d, 32\n"
+           "  %%t%d = or i64 %%t%d, %%t%d\n  %%t%d = add i32 0, 0\n", za, a, zb, b, sb, zb, cat, sb, za, acc);
+    for (int k = 0; k < 4; k++) {
+      int n = c->tmp; c->tmp += 12;
+      sb_put(&c->out, "  %%t%d = lshr i32 %%t%d, %d\n  %%t%d = and i32 %%t%d, 15\n  %%t%d = and i32 %%t%d, 7\n"
+             "  %%t%d = shl i32 %%t%d, 3\n  %%t%d = zext i32 %%t%d to i64\n  %%t%d = lshr i64 %%t%d, %%t%d\n"
+             "  %%t%d = trunc i64 %%t%d to i32\n  %%t%d = and i32 %%t%d, 255\n",
+             n, s, 4 * k, n + 1, n, n + 2, n + 1, n + 3, n + 2, n + 4, n + 3, n + 5, cat, n + 4, n + 6, n + 5, n + 7, n + 6);
+      sb_put(&c->out, "  %%t%d = and i32 %%t%d, 8\n  %%t%d = icmp ne i32 %%t%d, 0\n"
+             "  %%t%d = ashr i32 %%t%d, 31\n", n + 8, n + 1, n + 9, n + 8, n + 10, n + 6);   /* sign of the chosen byte */
+      int sx = c->tmp++, sel = c->tmp++, sh = c->tmp++, o = c->tmp++, sext8 = c->tmp++;
+      sb_put(&c->out, "  %%t%d = shl i32 %%t%d, 24\n  %%t%d = ashr i32 %%t%d, 31\n", sext8, n + 7, sx, sext8);
+      sb_put(&c->out, "  %%t%d = and i32 %%t%d, 255\n  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n"
+             "  %%t%d = shl i32 %%t%d, %d\n  %%t%d = or i32 %%t%d, %%t%d\n",
+             n + 11, sx, sel, n + 9, n + 11, n + 7, sh, sel, 8 * k, o, acc, sh);
+      acc = o;
+    }
+    CK(put_val(c, o1, "i32", acc));
+    return 0;
+  }
+  if (!strncmp(op, "dp4a.", 5)) {       /* dp4a.{s32,u32}.{s32,u32} d, a, b, c: c + sum(a.byte[i] * b.byte[i]) */
+    int as = op[5] == 's', bs = op[9] == 's';
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int acc = get_val(c, o4, "i32"); CK(acc);
+    for (int k = 0; k < 4; k++) {
+      int t0 = c->tmp; c->tmp += 7;
+      sb_put(&c->out, "  %%t%d = shl i32 %%t%d, %d\n  %%t%d = %s i32 %%t%d, 24\n  %%t%d = shl i32 %%t%d, %d\n"
+             "  %%t%d = %s i32 %%t%d, 24\n  %%t%d = mul i32 %%t%d, %%t%d\n  %%t%d = add i32 %%t%d, %%t%d\n",
+             t0, a, 24 - 8 * k, t0 + 1, as ? "ashr" : "lshr", t0, t0 + 2, b, 24 - 8 * k, t0 + 3, bs ? "ashr" : "lshr", t0 + 2,
+             t0 + 4, t0 + 1, t0 + 3, t0 + 5, acc, t0 + 4);
+      acc = t0 + 5;
+    }
+    CK(put_val(c, o1, "i32", acc));
+    return 0;
+  }
+  if (!strcmp(op, "popc.b32") || !strcmp(op, "popc.b64") || !strcmp(op, "clz.b32") || !strcmp(op, "clz.b64")) {
+    const char *ty = op_type(op); int pc = op[0] == 'p';
+    int a = get_val(c, o2, ty); CK(a);
+    int r = c->tmp++; c->uses_intr |= pc ? (!strcmp(ty, "i32") ? 128 : 256) : (!strcmp(ty, "i32") ? 0 : 512);
+    if (!pc && !strcmp(ty, "i32")) c->uses_fma |= 4;
+    if (pc) sb_put(&c->out, "  %%t%d = call %s @llvm.ctpop.%s(%s %%t%d)\n", r, ty, ty, ty, a);
+    else sb_put(&c->out, "  %%t%d = call %s @llvm.ctlz.%s(%s %%t%d, i1 false)\n", r, ty, ty, ty, a);
+    if (!strcmp(ty, "i64")) { int r2 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r2, r); r = r2; }
+    CK(put_val(c, o1, "i32", r));
+    return 0;
+  }
+  if (!strcmp(op, "bfe.u32") || !strcmp(op, "bfe.s32")) {   /* PTX bfe: pos/len low 8 bits; signed: msb clamps to 31 */
+    int sg = op[4] == 's';
+    int a = get_val(c, o2, "i32"); CK(a);
+    int ps = get_val(c, o3, "i32"); CK(ps);
+    int ln = get_val(c, o4, "i32"); CK(ln);
+    int t0 = c->tmp; c->tmp += 20;
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 255\n  %%t%d = and i32 %%t%d, 255\n  %%t%d = %s i32 %%t%d to i64\n"
+           "  %%t%d = zext i32 %%t%d to i64\n  %%t%d = zext i32 %%t%d to i64\n",
+           t0, ps, t0 + 1, ln, t0 + 2, sg ? "sext" : "zext", a, t0 + 3, t0, t0 + 4, t0 + 1);
+    sb_put(&c->out, "  %%t%d = icmp ugt i64 %%t%d, 63\n  %%t%d = select i1 %%t%d, i64 63, i64 %%t%d\n  %%t%d = %s i64 %%t%d, %%t%d\n",
+           t0 + 5, t0 + 3, t0 + 6, t0 + 5, t0 + 3, t0 + 7, sg ? "ashr" : "lshr", t0 + 2, t0 + 6);
+    sb_put(&c->out, "  %%t%d = shl i64 1, %%t%d\n  %%t%d = sub i64 %%t%d, 1\n  %%t%d = and i64 %%t%d, %%t%d\n",
+           t0 + 8, t0 + 4, t0 + 9, t0 + 8, t0 + 10, t0 + 7, t0 + 9);
+    int res = t0 + 10;
+    if (sg) {     /* sign bit: a[min(pos+len-1, 31)] */
+      sb_put(&c->out, "  %%t%d = add i64 %%t%d, %%t%d\n  %%t%d = sub i64 %%t%d, 1\n  %%t%d = icmp ugt i64 %%t%d, 31\n"
+             "  %%t%d = select i1 %%t%d, i64 31, i64 %%t%d\n  %%t%d = lshr i64 %%t%d, %%t%d\n  %%t%d = and i64 %%t%d, 1\n"
+             "  %%t%d = icmp ne i64 %%t%d, 0\n  %%t%d = xor i64 %%t%d, -1\n  %%t%d = or i64 %%t%d, %%t%d\n"
+             "  %%t%d = select i1 %%t%d, i64 %%t%d, i64 %%t%d\n",
+             t0 + 11, t0 + 3, t0 + 4, t0 + 12, t0 + 11, t0 + 13, t0 + 12, t0 + 14, t0 + 13, t0 + 12, t0 + 15, t0 + 2, t0 + 14,
+             t0 + 16, t0 + 15, t0 + 17, t0 + 16, t0 + 18, t0 + 9, t0 + 19, t0 + 10, t0 + 18, t0 + 19 + 1, t0 + 17, t0 + 19, t0 + 10);
+      c->tmp = t0 + 21; res = t0 + 20;
+    }
+    int tr = c->tmp++, z = c->tmp++, fin = c->tmp++;
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n  %%t%d = icmp eq i32 %%t%d, 0\n  %%t%d = select i1 %%t%d, i32 0, i32 %%t%d\n",
+           tr, res, z, t0 + 1, fin, z, tr);
+    CK(put_val(c, o1, "i32", fin));
+    return 0;
+  }
+  if (!strcmp(op, "mul.wide.u16") || !strcmp(op, "mul.wide.s16")) {
+    const char *ext = op[9] == 's' ? "sext" : "zext";
+    int a = get_val(c, o2, "i16"); CK(a);
+    int b = get_val(c, o3, "i16"); CK(b);
+    int wa = c->tmp++, wb = c->tmp++, r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = %s i16 %%t%d to i32\n  %%t%d = %s i16 %%t%d to i32\n  %%t%d = mul i32 %%t%d, %%t%d\n", wa, ext, a, wb, ext, b, r, wa, wb);
+    CK(put_val(c, o1, "i32", r));
+    return 0;
+  }
+  if (!strcmp(op, "mul.hi.u64") || !strcmp(op, "mul.hi.s64")) {
+    const char *ext = op[7] == 's' ? "sext" : "zext";
+    int a = get_val(c, o2, "i64"); CK(a);
+    int b = get_val(c, o3, "i64"); CK(b);
+    int t0 = c->tmp; c->tmp += 5;
+    sb_put(&c->out, "  %%t%d = %s i64 %%t%d to i128\n  %%t%d = %s i64 %%t%d to i128\n  %%t%d = mul i128 %%t%d, %%t%d\n"
+           "  %%t%d = lshr i128 %%t%d, 64\n  %%t%d = trunc i128 %%t%d to i64\n", t0, ext, a, t0 + 1, ext, b, t0 + 2, t0, t0 + 1, t0 + 3, t0 + 2, t0 + 4, t0 + 3);
+    CK(put_val(c, o1, "i64", t0 + 4));
+    return 0;
+  }
+  /* ---- warp-level: full mask only (one CUDA warp = one 32-wide sub-group) -------------------------------------- */
+  if (!strcmp(op, "bar.warp.sync")) {
+    if (!(is_int_imm(o1) && (imm_value(o1) & 0xffffffffLL) == 0xffffffffLL) && !reg_is_full_mask(c, o1)) {
+      snprintf(c->fail, sizeof(c->fail), "bar.warp.sync with a partial mask %s unsupported", o1); return 2;
+    }
+    c->uses_subgroups = 1; c->uses_intr |= 1024;
+    sb_put(&c->out, "  call spir_func void @_Z17sub_group_barrierj(i32 1) #0\n");
+    return 0;
+  }
+  if (!strcmp(op, "vote.ballot.sync.b32") || !strcmp(op, "vote.sync.ballot.b32") || !strcmp(op, "vote.sync.all.pred") ||
+      !strcmp(op, "vote.sync.any.pred") || !strcmp(op, "vote.all.sync.pred") || !strcmp(op, "vote.any.sync.pred")) {
+    const char *mk = o4[0] ? o4 : o3;
+    if (!(is_int_imm(mk) && (imm_value(mk) & 0xffffffffLL) == 0xffffffffLL) && !reg_is_full_mask(c, mk)) {
+      snprintf(c->fail, sizeof(c->fail), "%s with a partial mask %s unsupported", op, mk); return 2;
+    }
+    int neg = o2[0] == '!';
+    int p = get_val(c, neg ? o2 + 1 : o2, "i1"); CK(p);
+    if (neg) { int q = c->tmp++; sb_put(&c->out, "  %%t%d = xor i1 %%t%d, true\n", q, p); p = q; }
+    int pi = c->tmp++; sb_put(&c->out, "  %%t%d = zext i1 %%t%d to i32\n", pi, p);
+    c->uses_subgroups = 1;
+    if (strstr(op, "ballot")) {
+      c->uses_intr |= 2048;
+      int v = c->tmp++, r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = call spir_func <4 x i32> @_Z16sub_group_balloti(i32 %%t%d) #0\n  %%t%d = extractelement <4 x i32> %%t%d, i32 0\n", v, pi, r, v);
+      CK(put_val(c, o1, "i32", r));
+    } else {
+      int all = strstr(op, "all") != NULL;
+      c->uses_intr |= all ? 4096 : 8192;
+      int v = c->tmp++, r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z13sub_group_%s(i32 %%t%d) #0\n  %%t%d = icmp ne i32 %%t%d, 0\n", v, all ? "alli" : "anyi", pi, r, v);
+      CK(put_val(c, o1, "i1", r));
+    }
+    return 0;
+  }
+
   /* ---- predicates and selects ---------------------------------------------------- */
   if (!strncmp(op, "setp.", 5)) {
     const char *ty = op_type(op);
@@ -826,7 +1078,8 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
   }
 
   /* ---- memory -------------------------------------------------------------------- */
-  if ((!strncmp(op, "ld.", 3) || !strncmp(op, "st.", 3)) && strncmp(op, "ld.param.", 9) != 0) goto generic_mem;
+  if ((!strncmp(op, "ld.", 3) || !strncmp(op, "st.", 3)) && (strncmp(op, "ld.param.", 9) != 0 || strstr(op, ".v2") || strstr(op, ".v4")))
+    goto generic_mem;
   if (0) {
   generic_mem:;
     /* ld/st[.space][.cache-hints][.vN].type  {d0,..}|d, [addr]   |   st... [addr], {v0,..}|v
@@ -1155,6 +1408,29 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
 #undef CK
 }
 
+static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
+  /* bare-named scoped registers (cuda_fp16 inline asm: `.reg .f16 low,high; mov.b32 {low,high}, %1;`) are
+     registered as %name: rewrite matching operand tokens, keeping their braces */
+  for (int k = 1; k < ntok; k++) {
+    char *s = tok[k]; int lb = 0; while (s[lb] == '{') lb++;
+    char core[TOKLEN]; snprintf(core, sizeof core, "%s", s + lb);
+    size_t cl = strlen(core); char tail[8] = ""; size_t tl = 0;
+    while (cl && (core[cl - 1] == '}' || core[cl - 1] == ';')) { if (tl < 7) { memmove(tail + 1, tail, tl + 1); tail[0] = core[cl - 1]; tl++; } core[--cl] = 0; }
+    if (!cl || core[0] == '%' || core[0] == '[' || isdigit((unsigned char)core[0]) || core[0] == '-') continue;
+    for (int i = 0; i < c->nnamed; i++)
+      if (c->named[i].name[0] == '%' && !strcmp(c->named[i].name + 1, core)) {
+        char nt[TOKLEN]; snprintf(nt, sizeof nt, "%.*s%%%.300s%.7s", lb, s, core, tail);
+        snprintf(tok[k], TOKLEN, "%s", nt); break;
+      }
+  }
+  char *f = strstr(tok[0], ".ftz");
+  c->ftz = 0;
+  if (f && strstr(tok[0], "f32")) { memmove(f, f + 4, strlen(f + 4) + 1); c->ftz = 1; }
+  int r = exec_stmt_core(c, tok, ntok);
+  c->ftz = 0;
+  return r;
+}
+
 /* ---- the translator entry -------------------------------------------------------- */
 int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_name,
                           char *out, size_t out_cap, char *err, size_t err_cap) {
@@ -1366,8 +1642,9 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       if (!strncmp(s0, ".reg", 4) && !strchr(s0, '<')) {                   /* .reg .TYPE %a, %b;  (scoped, by name) */
         char rt[32] = ""; int consumed = 0;
         if (sscanf(s0, ".reg %31s %n", rt, &consumed) == 1 && reg_decl_type(rt)) {
-          for (char *r = strtok(s0 + consumed, " \t,;}"); r; r = strtok(NULL, " \t,;}")) {
-            if (r[0] != '%') continue;
+          for (char *r0 = strtok(s0 + consumed, " \t,;}"); r0; r0 = strtok(NULL, " \t,;}")) {
+            char rb[40]; const char *r = r0;
+            if (r0[0] != '%') { if (!isalpha((unsigned char)r0[0]) && r0[0] != '_') continue; snprintf(rb, sizeof rb, "%%%.30s", r0); r = rb; }
             int k = -1;
             for (int i = 0; i < c.nnamed; i++) if (!strcmp(c.named[i].name, r)) k = i;
             if (k >= 0 && strcmp(c.named[k].ty, reg_decl_type(rt))) {
@@ -1592,6 +1869,15 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   if (c.uses_barrier) sb_put(&hdr, "declare spir_func void @_Z7barrierj(i32) #0\n");
   if (c.uses_fma & 1) sb_put(&hdr, "declare float @llvm.fma.f32(float, float, float)\n");
   if (c.uses_fma & 4) sb_put(&hdr, "declare i32 @llvm.ctlz.i32(i32, i1)\n");
+  {
+    static const char *decl[] = { "declare float @llvm.exp2.f32(float)", "declare float @llvm.log2.f32(float)",
+      "declare float @llvm.sqrt.f32(float)", "declare float @llvm.sin.f32(float)", "declare float @llvm.cos.f32(float)",
+      "declare spir_func float @_Z4tanhf(float)", "declare spir_func float @_Z5rsqrtf(float)", "declare i32 @llvm.ctpop.i32(i32)",
+      "declare i64 @llvm.ctpop.i64(i64)", "declare i64 @llvm.ctlz.i64(i64, i1)", "declare spir_func void @_Z17sub_group_barrierj(i32) #0",
+      "declare spir_func <4 x i32> @_Z16sub_group_balloti(i32) #0", "declare spir_func i32 @_Z13sub_group_alli(i32) #0",
+      "declare spir_func i32 @_Z13sub_group_anyi(i32) #0" };
+    for (int i = 0; i < 14; i++) if (c.uses_intr & (1u << i)) sb_put(&hdr, "%s\n", decl[i]);
+  }
   if (c.uses_fma & 2) {
     static const char *fns[] = { "rint", "floor", "ceil" };
     for (int i = 0; i < 3; i++)

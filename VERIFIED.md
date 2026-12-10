@@ -429,3 +429,7 @@ literal/run-time/empty/width/precision, `%*d`, literal `%.*f`. No `Float64` in t
 one-digit change in the output is caught. llama.cpp survey unchanged at 1,924 (all its printf formats trace).
 Remaining: the C formatter inside libcuda_arc/nvcuda.dll for unmodified programs (this host formatter is Python),
 and the Iris Xe GPU run.
+Update (same day): the host formatter is now C — `shim/bca_printf.c` (+ `bca_printf.h`, CLI `tools/bca_printf_main.c`,
+`make build/bca_printf`), the Python prototype removed. Re-run on bb23: Intel output == the RTX 8000's printf output
+byte for byte (same single documented hh line). The C file links into libcuda_arc / nvcuda.dll next.
+

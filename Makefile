@@ -120,3 +120,8 @@ shim-win: shim/libcuda_arc.c
 	x86_64-w64-mingw32-gcc -O2 -Wall -Wextra -Werror -shared -Ibuild/clinc -o hw/shim/win/nvcuda.dll shim/libcuda_arc.c -Wl,--out-implib,hw/shim/win/libnvcuda.a
 # only the CL/ headers dir: -I/usr/include would pull glibc headers into the MinGW build
 CL_HEADERS ?= /usr/include/CL
+
+# device printf host side (C): CLI used by the harness; shim/bca_printf.c also links into libcuda_arc / nvcuda.dll
+build/bca_printf: shim/bca_printf.c shim/bca_printf.h tools/bca_printf_main.c
+	@mkdir -p build
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -o $@ shim/bca_printf.c tools/bca_printf_main.c

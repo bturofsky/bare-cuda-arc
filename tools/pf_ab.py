@@ -48,16 +48,20 @@ def run_cuda():
 
 def run_opencl(device):
     sys.path.insert(0, HERE)
-    import m1_ab, bca_printf
+    import m1_ab, subprocess
     m1_ab.SET = "pf"; m1_ab.ABORT_KERNELS = {"k_printf", "k_printf_mt"}
     I = m1_ab.Intel(device)
     I.abort_bytes = 16 + (1 << 20)
-    table = bca_printf.format_table(open(PTX).read())
+    cli = os.path.join(ROOT, "build", "bca_printf")          # the C decoder/formatter (shim/bca_printf.c)
+    subprocess.run(["make", "-s", "-C", ROOT, "build/bca_printf"], check=True)
     out = b""
     for name, args, g, b in SECTIONS:
         out += f"=== {name}\n".encode()
         I.run(name, args, (g, 1), (b, 1))
-        out += bca_printf.decode(I.last_abort_buffer, table)
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+            f.write(I.last_abort_buffer); path = f.name
+        out += subprocess.run([cli, path, PTX], capture_output=True, check=True).stdout
+        os.unlink(path)
     return out, I.name
 
 
