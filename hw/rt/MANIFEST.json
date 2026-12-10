@@ -1,0 +1,19 @@
+{
+ "fb1.spv": {
+  "bytes": 10440,
+  "sha256": "a646397849820722a50652ee291f333a76ccc0633a9e8accdf31d6f1e08a5a8f"
+ },
+ "registry.txt": {
+  "bytes": 228,
+  "sha256": "998f9f319b7797f8d57841ba56fcd92275a11547459184ed8760fa88435493b2"
+ },
+ "linux/rt_test_win": {
+  "bytes": 34048,
+  "sha256": "8eaff9600122304f91953eea51d008570ea2746881fb0aaac37147942ab9bd3a"
+ },
+ "win/rt_test_win.exe": {
+  "bytes": 290837,
+  "sha256": "8e31073266026da9015383c795ae9cae2199d4c6462cf240065af840b3b7ebdf"
+ },
+ "reference": "evidence/rt1/rt_test_rtx8000_20261210.txt (device-name line aside)"
+}

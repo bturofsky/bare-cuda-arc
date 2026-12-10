@@ -306,6 +306,18 @@ for k, a in abis.items():
     assert line == f"; bca-abi {k} {a}", (line, a)
 assert abis["_Z7k_scalePfPKf5Shapel"] == "q,q,v24a8,q|ntid" and abis["_Z8k_reducePfPKfi"].endswith("dyn") and abis["_Z6k_trapPii"].endswith("abort")
 PY
+python3 - <<'PY' && ok "rt_test_win (C, nvcc's host-code steps by hand, same fatbin bytes): Linux run == RTX 8000; Windows bundle hashes match, exe imports cudart64_12.dll; registry key == fixture fatbin sha256" || bad "rt_test_win bundle"
+import hashlib, json
+m = json.load(open("hw/rt/MANIFEST.json"))
+for p in ["fb1.spv", "registry.txt", "linux/rt_test_win", "win/rt_test_win.exe"]:
+    assert hashlib.sha256(open("hw/rt/" + p, "rb").read()).hexdigest() == m[p]["sha256"], p
+exe = open("hw/rt/win/rt_test_win.exe", "rb").read()
+assert exe[:2] == b"MZ" and b"cudart64_12.dll" in exe
+fb = hashlib.sha256(open("fixtures/rt/rt_test_fb1.fatbin", "rb").read()).hexdigest()
+assert open("hw/rt/registry.txt").read().split()[0] == fb == open("evidence/rt1/registry.txt").read().split()[0]
+drop = lambda p: [l for l in open(p).read().splitlines() if not l.startswith("device-name ")]
+assert drop("evidence/rt1/rt_test_win_linux_intel_cpu_runtime_20261210.txt") == drop("evidence/rt1/rt_test_rtx8000_20261210.txt")
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"

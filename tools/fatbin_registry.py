@@ -4,7 +4,7 @@ library, e.g. llama.cpp's libggml-cuda.so) -> its PTX -> one SPIR-V module, keye
 that nvcc's host code passes to __cudaRegisterFatBinary (libcudart_arc -> cuModuleLoadData hashes the same bytes).
 
   python3 tools/fatbin_registry.py extract BINARY OUTDIR [--ptx-from DIR]   # OUTDIR/fb<N>.ptx + fatbins.json
-    (compressed PTX entries: DIR holds `cuobjdump -xptx all BINARY` output, matched by index and size-checked)
+    (compressed PTX entries: DIR holds `cuobjdump -xptx all BINARY` output, matched by exact uncompressed size)
   python3 tools/fatbin_registry.py build OUTDIR --llvm-bin DIR      # OUTDIR/fb<N>.spv + OUTDIR/registry.txt
 
 Registry v2 line: <sha256> <fbN.spv> <kernel>=<bca-abi> ...  (the translator's own `; bca-abi` launch ABI line).
@@ -71,6 +71,10 @@ def extract(binary, outdir, ptx_from=None):
     os.makedirs(outdir, exist_ok=True)
     sec = elf_section(binary, ".nv_fatbin")
     recs = []
+    by_size = {}
+    for f in sorted(os.listdir(ptx_from)) if ptx_from else []:
+        if f.endswith(".ptx"):
+            by_size.setdefault(os.path.getsize(os.path.join(ptx_from, f)), []).append(os.path.join(ptx_from, f))
     for n, (off, fb, hsz) in enumerate(fatbins(sec)):
         ptx = [(a, f, p) for k, a, f, p in ptx_entries(fb, hsz) if k == 1]
         rec = {"n": n, "offset": off, "bytes": len(fb), "sha256": hashlib.sha256(fb).hexdigest(), "ptx": None}
@@ -83,8 +87,16 @@ def extract(binary, outdir, ptx_from=None):
                 # (`cuobjdump -xptx all BINARY` names them <binary>.<n>.sm_<arch>.ptx, n = 0-based fatbin index) and
                 # accept it only if its length matches the entry's recorded uncompressed size (header u64 @56)
                 usz, = struct.unpack_from("<Q", fb, [o for o in entry_offsets(fb, hsz) if struct.unpack_from("<H", fb, o)[0] == 1][-1] + 56)
-                cand = os.path.join(ptx_from, f"{os.path.basename(binary)}.{n}.sm_{arch}.ptx") if ptx_from else None
-                if not cand or not os.path.exists(cand):
+                # cuobjdump does NOT number fatbins in section order (measured on libggml-cuda: index-matched sizes
+                # disagreed for 138/139), so match by the entry's uncompressed size; several files of that size are
+                # accepted only if byte-identical, otherwise the module is refused as ambiguous
+                cands = by_size.get(usz - 1, []) if ptx_from else []
+                cand = cands[0] if cands and all(open(c, "rb").read() == open(cands[0], "rb").read() for c in cands[1:]) else None
+                if cands and cand is None:
+                    rec["error"] = f"{len(cands)} different cuobjdump PTX files share size {usz - 1}: ambiguous"
+                if "error" in rec:
+                    pass
+                elif not cand:
                     rec["error"] = f"compressed PTX entry (flags {flags:#x}) and no cuobjdump PTX given"
                 else:
                     text = open(cand, "rb").read()
@@ -92,7 +104,7 @@ def extract(binary, outdir, ptx_from=None):
                         rec["error"] = f"cuobjdump PTX {len(text)} B does not match the entry's uncompressed size {usz}"
                     else:
                         p = os.path.join(outdir, f"fb{n}.ptx"); open(p, "wb").write(text)
-                        rec.update(ptx=os.path.basename(p), arch=arch, source="cuobjdump (size-checked)")
+                        rec.update(ptx=os.path.basename(p), arch=arch, source="cuobjdump " + os.path.basename(cand) + " (size-matched)")
             else:
                 text = payload.split(b"\0", 1)[0]
                 p = os.path.join(outdir, f"fb{n}.ptx")

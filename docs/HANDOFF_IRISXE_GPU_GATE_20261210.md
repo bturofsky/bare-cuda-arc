@@ -1,6 +1,6 @@
 # Handoff — Iris Xe GPU gate for milestones 1-5 (laptop seat)
 
-STATE: bare-cuda-arc HEAD 83498a9 (origin/main). Milestones 1, 2, 2b, printf, 2c, 4 and 5 are bitwise-identical to
+STATE: bare-cuda-arc origin/main (pull first; runtime layer R1 landed after 83498a9). Milestones 1, 2, 2b, printf, 2c, 4 and 5 are bitwise-identical to
 the Quadro RTX 8000 on Intel's OpenCL CPU runtime only. None has run on the Iris Xe GPU (VERIFIED.md "GATE STATUS").
 The last GPU proof is section 17 (971715e / de726db). The goal is CUDA on the GPU, so these are the open gate.
 
@@ -16,6 +16,12 @@ NEXT (on the laptop, Iris Xe, OpenCL GPU device; no bb23 time needed: the RTX 80
 3. printf: `python tools/pf_ab.py run --backend opencl --device gpu --out evidence/pf_bca_irisxe_gpu_20261210.txt`
    then `python tools/pf_ab.py compare evidence/pf_ref_rtx8000_20261210.txt evidence/pf_bca_irisxe_gpu_20261210.txt`
    (pass = byte-exact except the one documented %hh line).
+3b. Driver API (the Windows DLL was rebuilt in 430fa16, so the section-17 GPU pass no longer covers it):
+   `hw\shim\win\run_shim_suite.cmd gpu` -> must print `SHIM SUITE: PASS` and the same five hashes as VERIFIED section 12.
+3c. Runtime layer R1 (our cudart64_12.dll + nvcuda.dll): `hw\rt\win\run_rt_test_win.cmd gpu` -> must print
+   `RT_TEST_WIN: PASS` (10 lines identical to evidence\rt1\rt_test_rtx8000_20261210.txt, device name aside, incl. the
+   trap reported as an error). Also report whether any `libcuda_arc: arg N (q8) rejected` line appears: 64-bit scalars
+   ride clSetKernelArgSVMPointer with a non-address value; Intel's CPU runtime accepts that, the GPU driver is unverified.
 4. Red control, once: corrupt one byte of any one output in a GPU record and re-run compare; it must FAIL.
 5. Report ONE five-field bus message to lane:model_adaptation-lane: per set the compare exit code and the
    BITWISE/WITHIN/DIFFER counts, the GPU device string, the driver version, and the paths of the records. Commit the

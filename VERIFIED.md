@@ -587,3 +587,16 @@ upgraded `libcuda.so.1` -> the same five hashes as section 12, PASS, refusals in
 **Not proven yet:** (1) the Iris Xe GPU — this ran on Intel's CPU runtime; the Windows GPU run needs a Windows test
 program (a Linux ELF cannot run there), next; (2) 64-bit scalars ride `clSetKernelArgSVMPointer` with a non-address
 value — accepted by Intel's CPU runtime, unverified on the GPU driver; (3) cuBLAS (R2) and llama.cpp end to end.
+
+### 27b. llama.cpp registry inputs + the Windows runtime test (same day)
+* `tools/fatbin_registry.py extract` on `libggml-cuda.so.0.15.3`: **139 fatbins, 139 PTX modules mapped.** cuobjdump does
+  NOT number fatbins in section order (index-matched sizes disagreed for 138 of 139), so compressed entries are matched
+  by exact uncompressed size (duplicates accepted only if byte-identical). Independent check: in **139/139** fatbins the
+  kernel names in the uncompressed SASS ELF symbol table equal the `.entry` names of the matched PTX. (The earlier
+  survey's 141 modules / 7,112 kernels came from a different build of the library; this build is measured on its own.)
+* `test/rt_test_win.c`: nvcc's host-code steps written by hand in C (register the SAME fatbin bytes, the same mangled
+  kernels, launch via `cudaLaunchKernel`) so the runtime test can run on Windows, which has no nvcc. Linux build through
+  `libcudart_arc` on Intel's CPU runtime: **identical to the RTX 8000** (`evidence/rt1/rt_test_win_linux_intel_cpu_runtime_20261210.txt`).
+  Windows bundle: `hw/rt/win/rt_test_win.exe` + `run_rt_test_win.cmd` (MANIFEST in `hw/rt/`). Iris Xe run: pending.
+* Makefile: `shim`, `shim-win`, `cudart` are now `.PHONY` — `shim` is also a directory name, so `make shim` could report
+  "up to date" without building (a green with no path to red on the Linux host).

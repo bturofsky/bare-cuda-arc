@@ -34,7 +34,7 @@ SPIRV_D  := spirv-dis
 
 BUILD := build/$(ACTIVE_TARGET)
 
-.PHONY: all targets select doctor scan aot aot-all isa-cache perf-gate negative test clean
+.PHONY: all targets select doctor scan aot aot-all isa-cache perf-gate negative test clean shim shim-win cudart
 
 all: doctor scan aot isa-cache perf-gate
 

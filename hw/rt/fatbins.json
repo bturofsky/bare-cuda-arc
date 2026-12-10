@@ -1,0 +1,11 @@
+{
+ "binary": "fixtures/rt/rt_test_fb1.fatbin",
+ "fatbins": [
+  {
+   "n": 1,
+   "sha256": "2b66852508156f3e28d5691cf563f7ec1d1b09f7e4de91a77dede414dcc2239b",
+   "bytes": 13184,
+   "ptx": "fb1.ptx"
+  }
+ ]
+}
