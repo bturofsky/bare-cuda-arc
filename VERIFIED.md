@@ -708,3 +708,12 @@ found three real translator bugs, each fixed and then re-run:
    pre-pass had the same over-reach: it registered `shfl.sync...` and `r0|p` as variable names.)
 No committed artifact changed with these fixes. Harness 78/78. Remaining: pool2d (`cvt.rn.f64.s32`/`rcp.rn.f64` — the
 target has no fp64), soft_max_f32_parallelize_cols (`%envreg`: a cooperative grid-wide sync), 11 printf formats.
+
+### 31b. printf in llama.cpp's mul_mat_f: a silent 64-entry cap (11 modules)
+All 11 "vprintf with an untraceable format" modules were one bug: the register -> symbol table that traces a printf's
+format argument (`mov.u64 %rd, $str`) was a fixed 64-entry array that silently dropped later entries; mul_mat_f kernels
+carry dozens of NO_DEVICE_CODE printf sites. Now growable (no cap). Test: `fixtures/pf/pf70_kernels.ptx` (nvcc 13.0, one
+kernel, 70 printf sites, 140 symbol moves) — all 70 FNV-1a format ids, computed independently from the format strings,
+appear in the IR; RED: the pre-fix translator refuses the same kernel with exactly llama.cpp's error. Printf corpus still
+byte-identical to NVIDIA. **llama.cpp: 134 of 136 modules with kernels translate completely** (refused only: pool2d's
+fp64 reciprocal, the cooperative grid-sync softmax). Harness 79/79.

@@ -367,6 +367,18 @@ ptx = open("fixtures/m6/m6_kernels.ptx").read()
 for needle in ("red.global.add.u32", "red.shared.add.u32", "st.relaxed.gpu.u32", "rcp.rn.f32", "brev.b32", "%lanemask_ge", "r0|p", "nanosleep.u32"):
     assert needle in ptx, needle
 PY
+python3 - <<'PY' && ok "printf: a kernel with 70 printf sites (past the old 64-entry symbol table) traces all 70 formats (FNV-1a ids computed independently)" || bad "printf 70-site tracing"
+import re, subprocess
+def fnv(b):
+    h = 0x811c9dc5
+    for x in b: h = ((h ^ x) * 0x01000193) & 0xffffffff
+    return h
+ir = subprocess.run(["translator/ptx2llvm.bin", "fixtures/pf/pf70_kernels.ptx", "k_pf70"], capture_output=True, text=True)
+assert ir.returncode == 0, ir.stderr
+ids = set(int(x) for x in re.findall(r"= add i32 0, (\d+)\n", ir.stdout))
+want = {fnv(f"site {k}: %d %s\n".encode()) for k in range(70)}
+assert want <= ids, len(want - ids)
+PY
 make -s build/bca_printf >/dev/null 2>&1 && ok "printf host decoder/formatter is C (shim/bca_printf.c) and builds -Werror" || bad "bca_printf C build"
 PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh pf k_printf k_printf_mt >/dev/null 2>&1 && ok "printf corpus (nvcc) translates; device printf records + fp64-free float widening; spirv-val clean" || bad "printf corpus build"
 python3 - <<'PY' && ok "printf: recorded Intel output == NVIDIA's (RTX 8000) byte for byte, 1 documented hh-bug line; no Float64 in SPIR-V; a 1-byte change is caught" || bad "printf evidence"

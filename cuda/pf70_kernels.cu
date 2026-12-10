@@ -1,0 +1,80 @@
+// 70 distinct printf sites in one kernel: past the old fixed 64-entry register->symbol table, which silently dropped
+// later entries and made formats "untraceable" (llama.cpp mul_mat_f, 11 modules). Translation must trace all 70.
+#include <cstdio>
+extern "C" __global__ void k_pf70(const int *sel, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  int v = sel[i];
+  switch (v % 70) {
+    case 0: printf("site 0: %d %s\n", v, "s0"); break;
+    case 1: printf("site 1: %d %s\n", v, "s1"); break;
+    case 2: printf("site 2: %d %s\n", v, "s2"); break;
+    case 3: printf("site 3: %d %s\n", v, "s3"); break;
+    case 4: printf("site 4: %d %s\n", v, "s4"); break;
+    case 5: printf("site 5: %d %s\n", v, "s5"); break;
+    case 6: printf("site 6: %d %s\n", v, "s6"); break;
+    case 7: printf("site 7: %d %s\n", v, "s7"); break;
+    case 8: printf("site 8: %d %s\n", v, "s8"); break;
+    case 9: printf("site 9: %d %s\n", v, "s9"); break;
+    case 10: printf("site 10: %d %s\n", v, "s10"); break;
+    case 11: printf("site 11: %d %s\n", v, "s11"); break;
+    case 12: printf("site 12: %d %s\n", v, "s12"); break;
+    case 13: printf("site 13: %d %s\n", v, "s13"); break;
+    case 14: printf("site 14: %d %s\n", v, "s14"); break;
+    case 15: printf("site 15: %d %s\n", v, "s15"); break;
+    case 16: printf("site 16: %d %s\n", v, "s16"); break;
+    case 17: printf("site 17: %d %s\n", v, "s17"); break;
+    case 18: printf("site 18: %d %s\n", v, "s18"); break;
+    case 19: printf("site 19: %d %s\n", v, "s19"); break;
+    case 20: printf("site 20: %d %s\n", v, "s20"); break;
+    case 21: printf("site 21: %d %s\n", v, "s21"); break;
+    case 22: printf("site 22: %d %s\n", v, "s22"); break;
+    case 23: printf("site 23: %d %s\n", v, "s23"); break;
+    case 24: printf("site 24: %d %s\n", v, "s24"); break;
+    case 25: printf("site 25: %d %s\n", v, "s25"); break;
+    case 26: printf("site 26: %d %s\n", v, "s26"); break;
+    case 27: printf("site 27: %d %s\n", v, "s27"); break;
+    case 28: printf("site 28: %d %s\n", v, "s28"); break;
+    case 29: printf("site 29: %d %s\n", v, "s29"); break;
+    case 30: printf("site 30: %d %s\n", v, "s30"); break;
+    case 31: printf("site 31: %d %s\n", v, "s31"); break;
+    case 32: printf("site 32: %d %s\n", v, "s32"); break;
+    case 33: printf("site 33: %d %s\n", v, "s33"); break;
+    case 34: printf("site 34: %d %s\n", v, "s34"); break;
+    case 35: printf("site 35: %d %s\n", v, "s35"); break;
+    case 36: printf("site 36: %d %s\n", v, "s36"); break;
+    case 37: printf("site 37: %d %s\n", v, "s37"); break;
+    case 38: printf("site 38: %d %s\n", v, "s38"); break;
+    case 39: printf("site 39: %d %s\n", v, "s39"); break;
+    case 40: printf("site 40: %d %s\n", v, "s40"); break;
+    case 41: printf("site 41: %d %s\n", v, "s41"); break;
+    case 42: printf("site 42: %d %s\n", v, "s42"); break;
+    case 43: printf("site 43: %d %s\n", v, "s43"); break;
+    case 44: printf("site 44: %d %s\n", v, "s44"); break;
+    case 45: printf("site 45: %d %s\n", v, "s45"); break;
+    case 46: printf("site 46: %d %s\n", v, "s46"); break;
+    case 47: printf("site 47: %d %s\n", v, "s47"); break;
+    case 48: printf("site 48: %d %s\n", v, "s48"); break;
+    case 49: printf("site 49: %d %s\n", v, "s49"); break;
+    case 50: printf("site 50: %d %s\n", v, "s50"); break;
+    case 51: printf("site 51: %d %s\n", v, "s51"); break;
+    case 52: printf("site 52: %d %s\n", v, "s52"); break;
+    case 53: printf("site 53: %d %s\n", v, "s53"); break;
+    case 54: printf("site 54: %d %s\n", v, "s54"); break;
+    case 55: printf("site 55: %d %s\n", v, "s55"); break;
+    case 56: printf("site 56: %d %s\n", v, "s56"); break;
+    case 57: printf("site 57: %d %s\n", v, "s57"); break;
+    case 58: printf("site 58: %d %s\n", v, "s58"); break;
+    case 59: printf("site 59: %d %s\n", v, "s59"); break;
+    case 60: printf("site 60: %d %s\n", v, "s60"); break;
+    case 61: printf("site 61: %d %s\n", v, "s61"); break;
+    case 62: printf("site 62: %d %s\n", v, "s62"); break;
+    case 63: printf("site 63: %d %s\n", v, "s63"); break;
+    case 64: printf("site 64: %d %s\n", v, "s64"); break;
+    case 65: printf("site 65: %d %s\n", v, "s65"); break;
+    case 66: printf("site 66: %d %s\n", v, "s66"); break;
+    case 67: printf("site 67: %d %s\n", v, "s67"); break;
+    case 68: printf("site 68: %d %s\n", v, "s68"); break;
+    case 69: printf("site 69: %d %s\n", v, "s69"); break;
+  }
+}

@@ -97,7 +97,7 @@ typedef struct {
   /* device trap / vprintf: hidden `ptr addrspace(1) %__bca_abort` (bit 0 trap, bit 1 printf reached) */
   int uses_abort, after_vprintf;
   /* device printf: register -> module symbol it holds (format-string tracking); the pending call's state */
-  struct { char reg[32]; char sym[128]; } regsym[64]; int nregsym;
+  struct { char reg[64]; char sym[NAMELEN]; } *regsym; int nregsym, cregsym;   /* register -> symbol it holds (grows) */
   char pf_fmt[128]; int pf_args, uses_printf;
   int ftz;                        /* current statement is .ftz: flush f32 subnormal inputs/outputs to signed 0 */
   sbuf helpers;                   /* outlined warp-instruction helpers (one definition per variant per module) */
@@ -497,8 +497,10 @@ static int reg_is_full_mask(ctx *c, const char *reg) {
 static void regsym_set(ctx *c, const char *reg, const char *sym) {
   int k = -1;
   for (int i = 0; i < c->nregsym; i++) if (!strcmp(c->regsym[i].reg, reg)) k = i;
-  if (k < 0) { if (c->nregsym >= 64) return; k = c->nregsym++; snprintf(c->regsym[k].reg, 32, "%.31s", reg); }
-  snprintf(c->regsym[k].sym, 128, "%.127s", sym ? sym : "");
+  /* no cap: a fixed 64-entry table silently dropped later entries, so printf formats in kernels with many printf
+     sites (llama.cpp mul_mat_f: dozens of NO_DEVICE_CODE paths) became "untraceable" */
+  if (k < 0) { GROW(c->regsym, c->nregsym, c->cregsym); k = c->nregsym++; snprintf(c->regsym[k].reg, 64, "%.63s", reg); }
+  snprintf(c->regsym[k].sym, NAMELEN, "%.*s", NAMELEN - 1, sym ? sym : "");
 }
 static const char *regsym_get(ctx *c, const char *reg) {
   for (int i = 0; i < c->nregsym; i++) if (!strcmp(c->regsym[i].reg, reg)) return c->regsym[i].sym[0] ? c->regsym[i].sym : NULL;
@@ -1603,7 +1605,7 @@ static int exec_stmt_core(ctx *c, char tok[][TOKLEN], int ntok) {
       if (split_addr(addr, base, sizeof base, &poff)) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", addr); return 2; }
       for (int k = 0; k < c->nparams; k++) if (!strcmp(base, c->params[k].name)) pi = k;
       if (pi < 0 && !is_ld) {          /* a call's argument slot: only vprintf calls are accepted (enforced at the call) */
-        if (!strcmp(base, "param0")) { const char *s0 = regsym_get(c, vals[0]); snprintf(c->pf_fmt, 128, "%.127s", s0 ? s0 : ""); }
+        if (!strcmp(base, "param0")) { const char *s0 = regsym_get(c, vals[0]); snprintf(c->pf_fmt, sizeof c->pf_fmt, "%.*s", (int)sizeof c->pf_fmt - 1, s0 ? s0 : ""); }
         else if (!strcmp(base, "param1")) { c->pf_args = get_val(c, vals[0], "i64"); CK(c->pf_args); }
         return 0;
       }
@@ -2713,7 +2715,7 @@ static int translate_core(const char *ptx, size_t ptx_len, const char *kernel_na
   int rc = translate_body(cp, scoped, slen, kernel_name, out, out_cap, out_alloc, out_len, err, err_cap);
   free(scoped);
   free(cp->params); free(cp->regs); free(cp->defs); free(cp->labels); free(cp->named);
-  free(cp->shared); free(cp->locals); free(cp->dyn); free(cp->gdata);
+  free(cp->shared); free(cp->locals); free(cp->dyn); free(cp->gdata); free(cp->regsym);
   free(cp->gdefs.buf); free(cp->helpers.buf);
   free(cp);
   return rc;
