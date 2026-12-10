@@ -96,3 +96,31 @@ Two translator defects found and fixed on the way (both invisible to the hardwar
    register) with OpenCL 2.0 module identity, so llvm-spirv emits real `BuiltIn LocalInvocationId/WorkgroupId`
    (64-bit). A hand-written and a clang-produced kernel confirmed the runtime itself was sound.
 The Iris Xe GPU run (`--device gpu`) remains the hardware gate and is not claimed here.
+
+## 9. 2026-12-10 — the Bare CUDA Metal suite set, translated and executing on Intel's OpenCL runtime (CPU device)
+
+**Not the GPU hardware gate** (same Intel CPU OpenCL runtime as §8; Iris Xe run pending). `python tools/cl_suites.py
+--device cpu`: every suite launches translated CUDA kernels (`hw/suites/`, `scripts/build_suites.sh`) through the
+vendor OpenCL API and checks EVERY output element against CPU truth.
+
+| Suite | Proves | Result |
+|---|---|---|
+| `launch` | cached program, buffer rebind across launches | 2 x 1024/1024 |
+| `realfat` | real CUDA 12.4 nvcc fatbin (LZ4 PTX) -> `arcscan --emit-ptx` -> translator -> launch | 1024/1024 |
+| `compress` | zstd and deflate fatbin entries | 2 x 1024/1024 |
+| `multi` | two kernels from ONE module, f32 scalar binding, cached relaunch | 3 x 1024/1024 |
+| `loop` | grid-stride loop, `%nctaid.x` | 1024 by 512 threads x 2 iterations |
+| `reduce` | `__shared__` tree reduction + `bar.sync` -> **32896 exactly**; `atom.global.add.u32` x 128 -> **128** | exact |
+| `pool` | two `__shared__` arrays pooled in one workgroup allocation | `{in[0], 2*in[31]}` |
+| `shfl` | ISA-exact shuffles (PTX 9.7.10.6): butterfly warp-sum, inclusive scan (`up` + `d|p` predicate + `@p` adds), `selp.u64` address math | 0 mismatches, 3 x 256 lanes |
+| `simd` | `shfl.idx` lane-0 broadcast; `selp.f32` with a `0f00000000` immediate | 0 mismatches, 2 x 256 lanes |
+| `stream` | non-blocking enqueue + event wait, GPU-timestamp elapsed time | 1,048,576/1,048,576, 0.61 ms |
+| `isa_cache` | device binary from `CL_PROGRAM_BINARIES`, reloaded with `clCreateProgramWithBinary` | identical results; 0.68 ms load vs 14.2 ms SPIR-V build |
+
+**11/11 suites pass.** Shuffles run on Intel sub-groups pinned to size 32 (`ExecutionMode SubgroupSize 32`,
+`SPV_INTEL_subgroups`), one CUDA warp per sub-group.
+
+Defect found by execution (invisible to validation): the barrier and shuffles were not `convergent`, so `opt -O2`
+jump-threading duplicated `__syncthreads` into divergent paths (17 barrier calls instead of 9) and the reduction
+returned garbage; an unoptimised build returned 32896. Fixed: barrier, shuffles and the kernel carry
+`convergent nounwind`, as clang marks every OpenCL function.

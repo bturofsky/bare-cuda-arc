@@ -227,14 +227,15 @@ static const feas_row kProfile[] = {
 };
 
 int main(int argc, char **argv) {
-  const char *path = NULL, *target = "arc-a770";
+  const char *path = NULL, *target = "arc-a770", *emit = NULL;
   int json = 0;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--target") && i + 1 < argc) target = argv[++i];
     else if (!strcmp(argv[i], "--json")) json = 1;
+    else if (!strcmp(argv[i], "--emit-ptx") && i + 1 < argc) emit = argv[++i];
     else path = argv[i];
   }
-  if (!path) { fprintf(stderr, "usage: %s <binary> [--target arc-a770|arc-b580|flex-170] [--json]\n", argv[0]); return 2; }
+  if (!path) { fprintf(stderr, "usage: %s <binary> [--target arc-a770|arc-b580|flex-170|iris-xe] [--json] [--emit-ptx OUT]\n", argv[0]); return 2; }
 
   FILE *f = fopen(path, "rb");
   if (!f) { perror(path); return 1; }
@@ -250,6 +251,11 @@ int main(int argc, char **argv) {
     if (json) printf("{\"file\":\"%s\",\"containers\":0,\"entries\":0,\"kernels\":0,\"ptx\":false}\n", path);
     else printf("no PTX found in %s (%ld bytes scanned)\n", path, fsz);
     return 3;
+  }
+  if (emit) {   /* write the decoded PTX text so the translator can consume a real fatbin end to end */
+    FILE *o = fopen(emit, "wb");
+    if (!o || fwrite(ptx, 1, ptx_len, o) != ptx_len) { fprintf(stderr, "cannot write %s\n", emit); return 1; }
+    fclose(o);
   }
   census(ptx);
 

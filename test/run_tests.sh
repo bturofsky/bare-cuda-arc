@@ -49,14 +49,33 @@ cat > build/bad.ptx <<'EOF'
 {
 .reg .b32 %r<2>;
 ld.param.u64 %rd1, [bad_kernel_param_0];
-shfl.idx.b32 %r1, %r1, %r1, 3;
+cvt.rn.f16.f32 %r1, %r1;
 ret;
 }
 EOF
 ./translator/ptx2llvm.bin build/bad.ptx bad_kernel > /dev/null 2> build/bad.err
 RC_BAD=$?
 [ "$RC_BAD" -eq 2 ] && ok "unsupported opcode -> exit 2 (hard-fail)" || bad "unsupported opcode exit=$RC_BAD (want 2)"
-grep -q "shfl.idx.b32" build/bad.err && ok "failing opcode NAMED on stderr" || bad "opcode not named"
+grep -q "cvt.rn.f16.f32" build/bad.err && ok "failing opcode NAMED on stderr" || bad "opcode not named"
+# the deliberate refusals of the expanded translator also hard-fail, named
+mkbad() { sed "s#__STMT__#$1#" > build/bad2.ptx <<'PTX'
+.version 8.4
+.target sm_86
+.address_size 64
+.visible .entry bad2(
+.param .u64 bad2_param_0
+)
+{
+.reg .b32 %r<4>;
+.reg .f32 %f<3>;
+__STMT__
+ret;
+}
+PTX
+./translator/ptx2llvm.bin build/bad2.ptx bad2 > /dev/null 2> build/bad2.err; echo $?; }
+[ "$(mkbad 'shfl.sync.bfly.b32 %f1, %f2, 1, 31, 0x0000ffff;')" = 2 ] && grep -q "membermask" build/bad2.err && ok "partial-warp shuffle (membermask != full) -> exit 2, named" || bad "partial-warp shuffle not refused"
+[ "$(mkbad 'bar.sync 1;')" = 2 ] && grep -q "named barrier" build/bad2.err && ok "named barrier -> exit 2, named" || bad "named barrier not refused"
+[ "$(mkbad 'mov.u32 %r1, %tid.y;')" = 2 ] && ok "multi-dimensional %tid.y -> exit 2 (1-D only)" || bad "%tid.y not refused"
 
 ./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _no_such_kernel_ > /dev/null 2>&1
 [ $? -eq 1 ] && ok "kernel-not-found -> exit 1" || bad "kernel-not-found exit wrong"
@@ -138,6 +157,22 @@ assert all(hashlib.sha256(open("hw/iris-xe/" + f, "rb").read()).hexdigest() == v
 PY
 spirv-dis hw/iris-xe/vectorAdd.spv | grep -qE "get_global_id|GlobalInvocationId" && bad "fixed iris-xe artifact still uses a global id" || ok "fixed iris-xe artifact: no global id"
 spirv-dis hw/iris-xe/vectorAdd_prefix.spv | grep -qE "get_global_id|GlobalInvocationId" && ok "R4 pre-fix artifact carries the old get_global_id lowering (must fail on hardware)" || bad "R4 artifact is not the pre-fix lowering"
+
+hr "on-device suite artifacts (hardware-free build + structure)"
+bash scripts/build_suites.sh >/dev/null 2>&1 && ok "all 11 suite kernels + 3 fatbin modules translate, optimise, convert and spirv-val clean" || bad "suite artifact build"
+python3 - <<'PY' && ok "hw/suites MANIFEST sha256 matches every artifact (14)" || bad "hw/suites MANIFEST mismatch"
+import hashlib, json
+m = json.load(open("hw/suites/MANIFEST.json"))
+assert len(m["files"]) == 14
+assert all(hashlib.sha256(open("hw/suites/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+PY
+[ "$(spirv-dis hw/suites/multi.spv | grep -c OpEntryPoint)" = 2 ] && ok "multi.spv: two kernels in ONE module" || bad "multi.spv entry points"
+spirv-dis hw/suites/warpSum.spv | grep -q "SubgroupSize 32" && spirv-dis hw/suites/warpSum.spv | grep -q SubgroupShuffleINTEL && ok "shuffle kernels pin sub-group size 32 (one CUDA warp) + SubgroupShuffleINTEL" || bad "shuffle kernel sub-group contract"
+spirv-dis hw/suites/blockSum.spv | grep -q "OpControlBarrier" && spirv-dis hw/suites/blockSum.spv | grep -q "Workgroup" && ok "blockSum: workgroup barrier + Workgroup (shared) storage" || bad "blockSum barrier/shared"
+python3 - <<'PY' && ok "cl_suites verdict helper counts every mismatch" || bad "cl_suites verdict helper"
+import sys; sys.path.insert(0, "tools"); import cl_suites as S
+assert S.bad([1.0, 2.0], [1.0, 2.0]) == 0 and S.bad([1.0, 3.0], [1.0, 2.0]) == 1 and S.bad([1.0], [1.0, 2.0]) == 1
+PY
 
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"

@@ -1,0 +1,65 @@
+{
+ "target": "iris-xe",
+ "spirv_max": "1.2",
+ "extensions": [
+  "SPV_INTEL_subgroups"
+ ],
+ "files": {
+  "atomicCount.spv": {
+   "bytes": 388,
+   "sha256": "69f7268bcee2d4cd938086ee56dc1615887496663fc529fe257013609f005883"
+  },
+  "blockSum.spv": {
+   "bytes": 5640,
+   "sha256": "d179fe66154b5368e45b408593a7ae276ebe9ab3ee3f90a09b26568779092e16"
+  },
+  "dualSum.spv": {
+   "bytes": 2212,
+   "sha256": "0fe558b98be0c9e16c44089b7893b7b0e95ab6463e1145ad81aa1f5ea24281eb"
+  },
+  "fatbin_deflate.spv": {
+   "bytes": 1784,
+   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+  },
+  "fatbin_real.spv": {
+   "bytes": 1784,
+   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+  },
+  "fatbin_zstd.spv": {
+   "bytes": 1784,
+   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+  },
+  "multi.spv": {
+   "bytes": 2756,
+   "sha256": "6d899a05ca483be3841a4baaee7efa34585dfd114677f227c9c16e7a2ca90923"
+  },
+  "scaleLoop.spv": {
+   "bytes": 1976,
+   "sha256": "2c582a602b974b808218492e0f64fc56a5f65889e75eda72079fa6538f8ba1b3"
+  },
+  "sel64Off.spv": {
+   "bytes": 1544,
+   "sha256": "57302184bf0c11142d7585b8e8f208622af4ba457cbbab74ddd43b13eb935dda"
+  },
+  "selpTest.spv": {
+   "bytes": 1520,
+   "sha256": "d8f24307fdb50ee48e8f6ff1d8e9825a5d3f103d75fc830d56d859ec64d23d90"
+  },
+  "shflTest.spv": {
+   "bytes": 1748,
+   "sha256": "97d0c93bc3ba4e1cd6bdc390bebb502999fce28386e620807ffbbdd7e4821b05"
+  },
+  "vectorAdd.spv": {
+   "bytes": 1784,
+   "sha256": "9f319d56113ed21f194d08488540c9922726c0e266c15db912785029bfe959ab"
+  },
+  "warpScan.spv": {
+   "bytes": 3028,
+   "sha256": "584cf7e582ffbcbce39d02475bc27846b03d546c6e77a9567332a72216e7e8f7"
+  },
+  "warpSum.spv": {
+   "bytes": 2792,
+   "sha256": "54869766fdfb5592cca7814b6615ae153b29abb629da566e77c53e4d69d4d425"
+  }
+ }
+}

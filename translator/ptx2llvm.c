@@ -79,6 +79,12 @@ typedef struct {
 
   char labels[MAX_LABELS][64];
   int nlabels;
+
+  /* __shared__ variables, pooled into one workgroup allocation (byte offsets) */
+  struct { char name[128]; int offset, size; } shared[16];
+  int nshared, shared_bytes;
+
+  int uses_subgroups, uses_barrier, uses_fma;
 } ctx;
 
 /* ---- register classification ------------------------------------------------
@@ -144,171 +150,402 @@ static void label_name(const char *line, char *out, size_t cap) {
   out[n] = 0;
 }
 
+/* ---- operand helpers ------------------------------------------------------------
+   Every operand is materialised into an SSA temp of the requested LLVM type:
+   registers load their slot (with width conversion where PTX allows it), integer
+   immediates (decimal, negative, 0x-hex), float immediates (0fXXXXXXXX bit
+   patterns), and __shared__ symbols (their byte offset in the pooled
+   workgroup allocation). Anything else is a hard-fail. */
+static int shared_offset(ctx *c, const char *name) {
+  for (int i = 0; i < c->nshared; i++)
+    if (!strcmp(c->shared[i].name, name)) return c->shared[i].offset;
+  return -1;
+}
+
+static int is_int_imm(const char *o) {
+  const char *p = o;
+  if (*p == '-') p++;
+  if (!*p) return 0;
+  if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; if (!*p) return 0; while (isxdigit((unsigned char)*p)) p++; }
+  else while (isdigit((unsigned char)*p)) p++;
+  if (*p == 'U' || *p == 'u') p++;
+  return *p == 0;
+}
+
+static long long imm_value(const char *o) {
+  return strtoll(o, NULL, 0);
+}
+
+static int get_val(ctx *c, const char *o, const char *want) {
+  if (o[0] == '%') {
+    if (!strcmp(o, "%tid.x") || !strcmp(o, "%ctaid.x") || !strcmp(o, "%ntid.x") || !strcmp(o, "%nctaid.x") ||
+        !strcmp(o, "%laneid")) {
+      snprintf(c->fail, 160, "special register %s used as a direct operand", o); return -1;
+    }
+    const char *ty = slot_type_of(c, o);
+    if (!ty) { snprintf(c->fail, 160, "unsupported register class: %s", o); return -1; }
+    int v = slot_load(c, o, ty);
+    if (!strcmp(ty, want)) return v;
+    int r = c->tmp++;
+    if (!strcmp(ty, "i32") && !strcmp(want, "i64")) sb_put(&c->out, "  %%t%d = sext i32 %%t%d to i64\n", r, v);
+    else if (!strcmp(ty, "i64") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
+    else if (!strcmp(ty, "i32") && !strcmp(want, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
+    else if (!strcmp(ty, "float") && !strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
+    else { snprintf(c->fail, 160, "operand %s is %s, needed %s", o, ty, want); return -1; }
+    return r;
+  }
+  if (!strncmp(o, "0f", 2) && strlen(o) == 10) {
+    unsigned long bits = strtoul(o + 2, NULL, 16);
+    int r = c->tmp++;
+    if (!strcmp(want, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %lu to float\n", r, bits);
+    else if (!strcmp(want, "i32")) sb_put(&c->out, "  %%t%d = add i32 0, %lu\n", r, bits);
+    else { snprintf(c->fail, 160, "float immediate %s used as %s", o, want); return -1; }
+    return r;
+  }
+  if (is_int_imm(o)) {
+    int r = c->tmp++;
+    if (!strcmp(want, "float")) { snprintf(c->fail, 160, "integer immediate %s used as f32", o); return -1; }
+    sb_put(&c->out, "  %%t%d = add %s 0, %lld\n", r, want, imm_value(o));
+    return r;
+  }
+  int off = shared_offset(c, o);
+  if (off >= 0) {
+    int r = c->tmp++;
+    if (!strcmp(want, "float")) { snprintf(c->fail, 160, "shared symbol %s used as f32", o); return -1; }
+    sb_put(&c->out, "  %%t%d = add %s 0, %d\n", r, want, off);
+    return r;
+  }
+  snprintf(c->fail, 160, "unsupported operand: %s", o);
+  return -1;
+}
+
+static int put_val(ctx *c, const char *dst, const char *have, int v) {
+  const char *ty = slot_type_of(c, dst);
+  if (!ty) { snprintf(c->fail, 160, "unsupported destination register: %s", dst); return -1; }
+  if (!strcmp(ty, have)) { slot_store(c, dst, ty, v); return 0; }
+  int r = c->tmp++;
+  if (!strcmp(have, "i32") && !strcmp(ty, "i64")) sb_put(&c->out, "  %%t%d = zext i32 %%t%d to i64\n", r, v);
+  else if (!strcmp(have, "i64") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r, v);
+  else if (!strcmp(have, "i32") && !strcmp(ty, "float")) sb_put(&c->out, "  %%t%d = bitcast i32 %%t%d to float\n", r, v);
+  else if (!strcmp(have, "float") && !strcmp(ty, "i32")) sb_put(&c->out, "  %%t%d = bitcast float %%t%d to i32\n", r, v);
+  else { snprintf(c->fail, 160, "cannot store %s into %s register %s", have, ty, dst); return -1; }
+  slot_store(c, dst, ty, r);
+  return 0;
+}
+
+/* type suffix of an opcode (.s32/.u32/.b32 -> i32, .s64/.u64/.b64 -> i64, .f32 -> float) */
+static const char *op_type(const char *op) {
+  const char *d = strrchr(op, '.');
+  if (!d) return NULL;
+  if (!strcmp(d, ".s32") || !strcmp(d, ".u32") || !strcmp(d, ".b32")) return "i32";
+  if (!strcmp(d, ".s64") || !strcmp(d, ".u64") || !strcmp(d, ".b64")) return "i64";
+  if (!strcmp(d, ".f32")) return "float";
+  return NULL;
+}
+
+/* [%reg], [%reg+imm], [sym], [sym+imm] -> base operand + byte offset */
+static int split_addr(const char *bracketed, char *base, size_t cap, long long *off) {
+  char tmp[96];
+  snprintf(tmp, sizeof tmp, "%s", bracketed);
+  debracket(tmp);
+  *off = 0;
+  char *plus = strchr(tmp, '+');
+  if (plus) {
+    *plus = 0;
+    if (!is_int_imm(plus + 1)) return -1;
+    *off = imm_value(plus + 1);
+  }
+  snprintf(base, cap, "%s", tmp);
+  return 0;
+}
+
+/* pointer to a global address operand: i64 flat address + offset -> ptr addrspace(1) */
+static int global_ptr(ctx *c, const char *bracketed) {
+  char base[96]; long long off;
+  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, 160, "unsupported address %s", bracketed); return -1; }
+  int a = get_val(c, base, "i64");
+  if (a < 0) return -1;
+  if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 %%t%d, %lld\n", b, a, off); a = b; }
+  int p = c->tmp++;
+  sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(1)\n", p, a);
+  return p;
+}
+
+/* pointer into the pooled __shared__ allocation: i32 byte offset -> ptr addrspace(3) */
+static int shared_ptr(ctx *c, const char *bracketed) {
+  char base[96]; long long off;
+  if (split_addr(bracketed, base, sizeof base, &off)) { snprintf(c->fail, 160, "unsupported address %s", bracketed); return -1; }
+  if (c->nshared == 0) { snprintf(c->fail, 160, "ld/st.shared with no .shared declaration"); return -1; }
+  int a = get_val(c, base, "i32");
+  if (a < 0) return -1;
+  if (off) { int b = c->tmp++; sb_put(&c->out, "  %%t%d = add i32 %%t%d, %lld\n", b, a, off); a = b; }
+  int p = c->tmp++;
+  sb_put(&c->out, "  %%t%d = getelementptr i8, ptr addrspace(3) @__bca_shared, i32 %%t%d\n", p, a);
+  return p;
+}
+
+static int special_reg(ctx *c, const char *src) {
+  const char *fn = !strcmp(src, "%tid.x") ? "_Z12get_local_idj" : !strcmp(src, "%ctaid.x") ? "_Z12get_group_idj"
+                 : !strcmp(src, "%nctaid.x") ? "_Z14get_num_groupsj" : NULL;
+  if (fn) {
+    /* size_t (i64) on spir64: a 32-bit declaration yields a v3uint BuiltIn under Physical64, which
+     * Intel's compiler rejects/crashes on. Call at i64, then narrow to the 32-bit PTX register. */
+    int v = c->tmp++;
+    sb_put(&c->out, "  %%t%d.w = call spir_func i64 @%s(i32 0)\n", v, fn);
+    sb_put(&c->out, "  %%t%d = trunc i64 %%t%d.w to i32\n", v, v);
+    return v;
+  }
+  if (!strcmp(src, "%ntid.x")) { int v = c->tmp++; sb_put(&c->out, "  %%t%d = add i32 0, %%_ntid_x\n", v); return v; }
+  if (!strcmp(src, "%laneid")) {
+    int v = c->tmp++; c->uses_subgroups = 1;
+    sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z22get_sub_group_local_idv()\n", v);
+    return v;
+  }
+  return -2; /* not a special register */
+}
+
 /* ---- statement executor ---------------------------------------------------------
    ops[0] is the opcode; ops[1..] are its operands (comma/space split).
-   returns 0 ok, 2 hard-fail (c->fail set). */
+   returns 0 ok, 1 terminator emitted, 2 hard-fail (c->fail set). */
 static int exec_stmt(ctx *c, char tok[][96], int ntok) {
   const char *op = tok[0];
   const char *o1 = ntok > 1 ? tok[1] : "";
   const char *o2 = ntok > 2 ? tok[2] : "";
   const char *o3 = ntok > 3 ? tok[3] : "";
   const char *o4 = ntok > 4 ? tok[4] : "";
+#define CK(x) do { if ((x) < 0) return 2; } while (0)
 
   /* ---- parameter loads ----------------------------------------------------- */
-  if (!strcmp(op, "ld.param.u64") || !strcmp(op, "ld.param.s64")) {
-    int pi = param_index(c, o2);
-    if (pi < 0 || !c->params[pi].is_ptr) { snprintf(c->fail, 160, "ld.param.u64 from %s", o2); return 2; }
-    const char *ty = slot_type_of(c, o1);
-    if (!ty) { snprintf(c->fail, 160, "unknown reg %s", o1); return 2; }
-    int p = c->tmp++;
-    sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(1) %%%s to i64\n", p, c->params[pi].name);
-    slot_store(c, o1, ty, p);
-    return 0;
-  }
-  if (!strcmp(op, "ld.param.u32") || !strcmp(op, "ld.param.s32") || !strcmp(op, "ld.param.f32")) {
+  if (!strncmp(op, "ld.param.", 9)) {
     int pi = param_index(c, o2);
     if (pi < 0) { snprintf(c->fail, 160, "ld.param from %s", o2); return 2; }
-    const char *ty = slot_type_of(c, o1);
-    if (!ty) { snprintf(c->fail, 160, "unknown reg %s", o1); return 2; }
-    int p = c->tmp++;
-    if (!strcmp(ty, "float")) {
-      if (c->params[pi].ptype != 'f') { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
-      sb_put(&c->out, "  %%t%d = load float, ptr %%param.slot.%s\n", p, c->params[pi].name);
-      /* float params need a slot of their own since the ABI passes f32 by value */
-      return 0;
+    const char *ty = op_type(op);
+    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    int v = c->tmp++;
+    if (c->params[pi].is_ptr) {
+      if (strcmp(ty, "i64")) { snprintf(c->fail, 160, "pointer param %s loaded as %s", o2, ty); return 2; }
+      sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(1) %%%s to i64\n", v, c->params[pi].name);
+    } else if (c->params[pi].ptype == 'f') {
+      if (strcmp(ty, "float")) { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
+      sb_put(&c->out, "  %%t%d = fadd float %%%s, 0.0\n", v, c->params[pi].name);
+    } else {
+      if (strcmp(ty, "i32")) { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
+      sb_put(&c->out, "  %%t%d = add i32 %%%s, 0\n", v, c->params[pi].name);
     }
-    sb_put(&c->out, "  store %s %%%s, ptr %%slot.%s\n", ty, c->params[pi].name, o1 + 1);
+    CK(put_val(c, o1, ty, v));
     return 0;
   }
 
-  /* ---- moves: builtins, implicit dims, immediates -------------------------- */
-  if (!strncmp(op, "mov.u32", 7) || !strncmp(op, "mov.s32", 7)) {
-    const char *ty = slot_type_of(c, o1);
-    if (!ty) { snprintf(c->fail, 160, "unknown reg %s", o1); return 2; }
-    if (!strcmp(o2, "%tid.x")) {
-      int v = c->tmp++;
-      /* size_t (i64) on spir64: a 32-bit declaration yields a v3uint BuiltIn under Physical64, which
-       * Intel's compiler rejects/crashes on. Call at i64, then narrow to the 32-bit PTX register. */
-      sb_put(&c->out, "  %%t%d.w = call spir_func i64 @_Z12get_local_idj(i32 0)\n", v);
-      sb_put(&c->out, "  %%t%d = trunc i64 %%t%d.w to i32\n", v, v);
-      slot_store(c, o1, "i32", v);
-      return 0;
-    }
-    if (!strcmp(o2, "%ctaid.x")) {
-      int v = c->tmp++;
-      sb_put(&c->out, "  %%t%d.w = call spir_func i64 @_Z12get_group_idj(i32 0)\n", v);
-      sb_put(&c->out, "  %%t%d = trunc i64 %%t%d.w to i32\n", v, v);
-      slot_store(c, o1, "i32", v);
-      return 0;
-    }
-    if (!strcmp(o2, "%ntid.x")) {
-      sb_put(&c->out, "  store i32 %%_ntid_x, ptr %%slot.%s\n", o1 + 1);
-      return 0;
-    }
-    if (isdigit((unsigned char)o2[0])) {
-      sb_put(&c->out, "  store i32 %s, ptr %%slot.%s\n", o2, o1 + 1);
-      return 0;
-    }
-    snprintf(c->fail, 160, "unsupported mov source: %s", o2);
-    return 2;
+  /* ---- moves --------------------------------------------------------------- */
+  if (!strncmp(op, "mov.", 4)) {
+    const char *ty = op_type(op);
+    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    int v = special_reg(c, o2);
+    if (v == -2) v = get_val(c, o2, ty); else if (strcmp(ty, "i32")) { snprintf(c->fail, 160, "special register into %s", op); return 2; }
+    CK(v);
+    CK(put_val(c, o1, ty, v));
+    return 0;
   }
 
   /* ---- integer arithmetic ---------------------------------------------------- */
   if (!strcmp(op, "mad.lo.s32") || !strcmp(op, "mad.lo.u32")) {
-    int a = slot_load(c, o2, "i32");
-    int b = slot_load(c, o3, "i32");
-    int m = c->tmp++;
-    sb_put(&c->out, "  %%t%d = mul i32 %%t%d, %%t%d\n", m, a, b);
-    int cc = slot_load(c, o4, "i32");
-    int r = c->tmp++;
-    sb_put(&c->out, "  %%t%d = add i32 %%t%d, %%t%d\n", r, m, cc);
-    slot_store(c, o1, "i32", r);
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int m = c->tmp++; sb_put(&c->out, "  %%t%d = mul i32 %%t%d, %%t%d\n", m, a, b);
+    int cc = get_val(c, o4, "i32"); CK(cc);
+    int r = c->tmp++; sb_put(&c->out, "  %%t%d = add i32 %%t%d, %%t%d\n", r, m, cc);
+    CK(put_val(c, o1, "i32", r));
     return 0;
   }
-  if (!strcmp(op, "mul.wide.s32")) {
-    int a = slot_load(c, o2, "i32");
-    int sx = c->tmp++;
-    sb_put(&c->out, "  %%t%d = sext i32 %%t%d to i64\n", sx, a);
-    int w;
-    if (isdigit((unsigned char)o3[0])) {
-      w = c->tmp++;
-      sb_put(&c->out, "  %%t%d = mul i64 %%t%d, %s\n", w, sx, o3);
-    } else {
-      int mv = slot_load(c, o3, "i64");
-      w = c->tmp++;
-      sb_put(&c->out, "  %%t%d = mul i64 %%t%d, %%t%d\n", w, sx, mv);
+  if (!strcmp(op, "mul.wide.s32") || !strcmp(op, "mul.wide.u32")) {
+    const char *ext = op[9] == 's' ? "sext" : "zext";
+    int a = get_val(c, o2, "i32"); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int wa = c->tmp++; sb_put(&c->out, "  %%t%d = %s i32 %%t%d to i64\n", wa, ext, a);
+    int wb = c->tmp++; sb_put(&c->out, "  %%t%d = %s i32 %%t%d to i64\n", wb, ext, b);
+    int r = c->tmp++; sb_put(&c->out, "  %%t%d = mul i64 %%t%d, %%t%d\n", r, wa, wb);
+    CK(put_val(c, o1, "i64", r));
+    return 0;
+  }
+  {
+    static const struct { const char *ptx, *llvm; } bin[] = {
+      { "add.s32", "add" }, { "add.u32", "add" }, { "sub.s32", "sub" }, { "sub.u32", "sub" },
+      { "mul.lo.s32", "mul" }, { "mul.lo.u32", "mul" },
+      { "add.s64", "add" }, { "add.u64", "add" }, { "sub.s64", "sub" }, { "sub.u64", "sub" },
+      { "and.b32", "and" }, { "or.b32", "or" }, { "xor.b32", "xor" },
+      { "shl.b32", "shl" }, { "shr.u32", "lshr" }, { "shr.b32", "lshr" }, { "shr.s32", "ashr" },
+      { "and.b64", "and" }, { "or.b64", "or" }, { "shl.b64", "shl" }, { "shr.u64", "lshr" },
+      { "add.f32", "fadd" }, { "sub.f32", "fsub" }, { "mul.f32", "fmul" },
+      { "add.rn.f32", "fadd" }, { "sub.rn.f32", "fsub" }, { "mul.rn.f32", "fmul" },
+    };
+    for (size_t i = 0; i < sizeof bin / sizeof bin[0]; i++) {
+      if (strcmp(op, bin[i].ptx)) continue;
+      const char *ty = op_type(op);
+      int a = get_val(c, o2, ty); CK(a);
+      int b = get_val(c, o3, ty); CK(b);
+      int r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = %s %s %%t%d, %%t%d\n", r, bin[i].llvm, ty, a, b);
+      CK(put_val(c, o1, ty, r));
+      return 0;
     }
-    slot_store(c, o1, "i64", w);
-    return 0;
   }
-  if (!strcmp(op, "add.s64") || !strcmp(op, "add.u64")) {
-    int a, b;
-    if (o2[0] == '%') a = slot_load(c, o2, "i64");
-    else { a = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 0, %s\n", a, o2); }
-    if (o3[0] == '%') b = slot_load(c, o3, "i64");
-    else { b = c->tmp++; sb_put(&c->out, "  %%t%d = add i64 0, %s\n", b, o3); }
-    int r = c->tmp++;
-    sb_put(&c->out, "  %%t%d = add i64 %%t%d, %%t%d\n", r, a, b);
-    slot_store(c, o1, "i64", r);
+  if (!strcmp(op, "fma.rn.f32") || !strcmp(op, "mad.f32") || !strcmp(op, "mad.rn.f32")) {
+    int a = get_val(c, o2, "float"); CK(a);
+    int b = get_val(c, o3, "float"); CK(b);
+    int cc = get_val(c, o4, "float"); CK(cc);
+    int r = c->tmp++; c->uses_fma = 1;
+    sb_put(&c->out, "  %%t%d = call float @llvm.fma.f32(float %%t%d, float %%t%d, float %%t%d)\n", r, a, b, cc);
+    CK(put_val(c, o1, "float", r));
     return 0;
   }
 
-  /* ---- predicates -------------------------------------------------------------- */
-  if (!strncmp(op, "setp.", 5) && strstr(op, ".s32")) {
-    const char *ccmp = strstr(op, ".ge") ? "sge" : strstr(op, ".gt") ? "sgt"
-                     : strstr(op, ".lt") ? "slt" : strstr(op, ".le") ? "sle"
-                     : strstr(op, ".ne") ? "ne" : strstr(op, ".eq") ? "eq" : NULL;
-    if (!ccmp) { snprintf(c->fail, 160, "unsupported setp: %s", op); return 2; }
-    int a = slot_load(c, o2, "i32");
-    int b = slot_load(c, o3, "i32");
+  /* ---- predicates and selects ---------------------------------------------------- */
+  if (!strncmp(op, "setp.", 5)) {
+    const char *ty = op_type(op);
+    int is_f = ty && !strcmp(ty, "float");
+    int is_u = strstr(op, ".u32") || strstr(op, ".u64");
+    const char *cmp = NULL;
+    if (strstr(op, ".eq.")) cmp = is_f ? "oeq" : "eq";
+    else if (strstr(op, ".ne.")) cmp = is_f ? "une" : "ne";
+    else if (strstr(op, ".lt.")) cmp = is_f ? "olt" : is_u ? "ult" : "slt";
+    else if (strstr(op, ".le.")) cmp = is_f ? "ole" : is_u ? "ule" : "sle";
+    else if (strstr(op, ".gt.")) cmp = is_f ? "ogt" : is_u ? "ugt" : "sgt";
+    else if (strstr(op, ".ge.")) cmp = is_f ? "oge" : is_u ? "uge" : "sge";
+    if (!ty || !cmp) { snprintf(c->fail, 160, "unsupported setp: %s", op); return 2; }
+    int a = get_val(c, o2, ty); CK(a);
+    int b = get_val(c, o3, ty); CK(b);
     int r = c->tmp++;
-    sb_put(&c->out, "  %%t%d = icmp %s i32 %%t%d, %%t%d\n", r, ccmp, a, b);
-    slot_store(c, o1, "i1", r);
+    sb_put(&c->out, "  %%t%d = %s %s %s %%t%d, %%t%d\n", r, is_f ? "fcmp" : "icmp", cmp, ty, a, b);
+    CK(put_val(c, o1, "i1", r));
+    return 0;
+  }
+  if (!strncmp(op, "selp.", 5)) {
+    const char *ty = op_type(op);
+    if (!ty) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    int a = get_val(c, o2, ty); CK(a);
+    int b = get_val(c, o3, ty); CK(b);
+    int p = get_val(c, o4, "i1"); CK(p);
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = select i1 %%t%d, %s %%t%d, %s %%t%d\n", r, p, ty, a, ty, b);
+    CK(put_val(c, o1, ty, r));
     return 0;
   }
 
-  /* ---- global memory (flat addressing) ------------------------------------------ */
-  if (!strcmp(op, "ld.global.f32")) {
-    char addr[96];
-    snprintf(addr, 96, "%s", o2);
-    debracket(addr);
-    int a = slot_load(c, addr, "i64");
-    int p = c->tmp++;
-    sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(1)\n", p, a);
+  /* ---- memory -------------------------------------------------------------------- */
+  if (!strcmp(op, "ld.global.f32") || !strcmp(op, "ld.global.u32") || !strcmp(op, "ld.global.s32")) {
+    const char *ty = op_type(op);
+    int p = global_ptr(c, o2); CK(p);
     int v = c->tmp++;
-    sb_put(&c->out, "  %%t%d = load float, ptr addrspace(1) %%t%d\n", v, p);
-    slot_store(c, o1, "float", v);
+    sb_put(&c->out, "  %%t%d = load %s, ptr addrspace(1) %%t%d, align 4\n", v, ty, p);
+    CK(put_val(c, o1, ty, v));
     return 0;
   }
-  if (!strcmp(op, "st.global.f32")) {
-    char addr[96];
-    snprintf(addr, 96, "%s", o1);
-    debracket(addr);
-    int a = slot_load(c, addr, "i64");
-    int p = c->tmp++;
-    sb_put(&c->out, "  %%t%d = inttoptr i64 %%t%d to ptr addrspace(1)\n", p, a);
-    int v = slot_load(c, o2, "float");
-    sb_put(&c->out, "  store float %%t%d, ptr addrspace(1) %%t%d\n", v, p);
+  if (!strcmp(op, "st.global.f32") || !strcmp(op, "st.global.u32") || !strcmp(op, "st.global.s32")) {
+    const char *ty = op_type(op);
+    int p = global_ptr(c, o1); CK(p);
+    int v = get_val(c, o2, ty); CK(v);
+    sb_put(&c->out, "  store %s %%t%d, ptr addrspace(1) %%t%d, align 4\n", ty, v, p);
     return 0;
   }
-  if (!strcmp(op, "add.f32")) {
-    int a = slot_load(c, o2, "float");
-    int b = slot_load(c, o3, "float");
+  if (!strcmp(op, "ld.shared.f32") || !strcmp(op, "ld.shared.u32") || !strcmp(op, "ld.shared.s32")) {
+    const char *ty = op_type(op);
+    int p = shared_ptr(c, o2); CK(p);
+    int v = c->tmp++;
+    sb_put(&c->out, "  %%t%d = load %s, ptr addrspace(3) %%t%d, align 4\n", v, ty, p);
+    CK(put_val(c, o1, ty, v));
+    return 0;
+  }
+  if (!strcmp(op, "st.shared.f32") || !strcmp(op, "st.shared.u32") || !strcmp(op, "st.shared.s32")) {
+    const char *ty = op_type(op);
+    int p = shared_ptr(c, o1); CK(p);
+    int v = get_val(c, o2, ty); CK(v);
+    sb_put(&c->out, "  store %s %%t%d, ptr addrspace(3) %%t%d, align 4\n", ty, v, p);
+    return 0;
+  }
+  if (!strcmp(op, "atom.global.add.u32") || !strcmp(op, "atom.global.add.s32") || !strcmp(op, "atom.global.add.f32")) {
+    const char *ty = op_type(op);
+    int p = global_ptr(c, o2); CK(p);
+    int v = get_val(c, o3, ty); CK(v);
     int r = c->tmp++;
-    sb_put(&c->out, "  %%t%d = fadd float %%t%d, %%t%d\n", r, a, b);
-    slot_store(c, o1, "float", r);
+    /* CUDA atomicAdd: relaxed, device scope (returns the old value) */
+    sb_put(&c->out, "  %%t%d = atomicrmw %s ptr addrspace(1) %%t%d, %s %%t%d syncscope(\"device\") monotonic, align 4\n",
+           r, strcmp(ty, "float") ? "add" : "fadd", p, ty, v);
+    CK(put_val(c, o1, ty, r));
+    return 0;
+  }
+  if (!strcmp(op, "bar.sync") || !strcmp(op, "barrier.sync") || !strcmp(op, "bar.sync.aligned")) {
+    if (o1[0] && strcmp(o1, "0")) { snprintf(c->fail, 160, "named barrier %s unsupported", o1); return 2; }
+    if (ntok > 2) { snprintf(c->fail, 160, "bar.sync with a thread count unsupported"); return 2; }
+    /* __syncthreads orders shared AND global memory within the block: CLK_LOCAL | CLK_GLOBAL */
+    sb_put(&c->out, "  call spir_func void @_Z7barrierj(i32 3) #0\n");   /* #0 = convergent: never duplicated into divergent paths */
+    c->uses_barrier = 1;
+    return 0;
+  }
+
+  /* ---- warp shuffles: PTX ISA 9.7.10.6, ISA-exact ----------------------------------
+     lane = laneid; bval = b[4:0]; cval = c[4:0]; segmask = c[12:8]
+     maxLane = (lane & segmask) | (cval & ~segmask); minLane = lane & segmask
+     up: j = lane - bval, p = j >= maxLane | down: j = lane + bval, p = j <= maxLane
+     bfly: j = lane ^ bval, p = j <= maxLane | idx: j = minLane | (bval & ~segmask), p = j <= maxLane
+     if (!p) j = lane; d = a[j]; optional dest predicate = p.
+     Lowered to an Intel sub-group shuffle with the sub-group size REQUIRED to be 32 (one CUDA warp). */
+  if (!strncmp(op, "shfl.", 5)) {
+    const char *mode = strstr(op, ".up.") ? "up" : strstr(op, ".down.") ? "down"
+                     : strstr(op, ".bfly.") ? "bfly" : strstr(op, ".idx.") ? "idx" : NULL;
+    if (!mode || !strstr(op, ".b32")) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
+    if (ntok == 6 && strcmp(tok[5], "-1") && strcmp(tok[5], "0xffffffff") && strcmp(tok[5], "0xFFFFFFFF")) {
+      snprintf(c->fail, 160, "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
+    }
+    if (ntok < 5 || ntok > 6) { snprintf(c->fail, 160, "shfl operand count %d", ntok - 1); return 2; }
+    char dst[96], pdst[96] = "";
+    snprintf(dst, sizeof dst, "%s", o1);
+    char *bar = strchr(dst, '|');
+    if (bar) { *bar = 0; snprintf(pdst, sizeof pdst, "%s", bar + 1); }
+    const char *dty = slot_type_of(c, dst);
+    if (!dty || (strcmp(dty, "float") && strcmp(dty, "i32"))) { snprintf(c->fail, 160, "shfl destination %s", dst); return 2; }
+    c->uses_subgroups = 1;
+    int a = get_val(c, o2, dty); CK(a);
+    int b = get_val(c, o3, "i32"); CK(b);
+    int cv = get_val(c, o4, "i32"); CK(cv);
+    int t = c->tmp;
+    sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z22get_sub_group_local_idv()\n", t);       /* lane */
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 31\n", t + 1, b);                                     /* bval */
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 31\n", t + 2, cv);                                    /* cval */
+    sb_put(&c->out, "  %%t%d = lshr i32 %%t%d, 8\n", t + 3, cv);
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, 31\n", t + 4, t + 3);                                 /* segmask */
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", t + 5, t, t + 4);                          /* minLane */
+    sb_put(&c->out, "  %%t%d = xor i32 %%t%d, -1\n", t + 6, t + 4);                                 /* ~segmask */
+    sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", t + 7, t + 2, t + 6);
+    sb_put(&c->out, "  %%t%d = or i32 %%t%d, %%t%d\n", t + 8, t + 5, t + 7);                       /* maxLane */
+    if (!strcmp(mode, "up"))   { sb_put(&c->out, "  %%t%d = sub i32 %%t%d, %%t%d\n", t + 9, t, t + 1);
+                                 sb_put(&c->out, "  %%t%d = icmp sge i32 %%t%d, %%t%d\n", t + 10, t + 9, t + 8); }
+    if (!strcmp(mode, "down")) { sb_put(&c->out, "  %%t%d = add i32 %%t%d, %%t%d\n", t + 9, t, t + 1);
+                                 sb_put(&c->out, "  %%t%d = icmp sle i32 %%t%d, %%t%d\n", t + 10, t + 9, t + 8); }
+    if (!strcmp(mode, "bfly")) { sb_put(&c->out, "  %%t%d = xor i32 %%t%d, %%t%d\n", t + 9, t, t + 1);
+                                 sb_put(&c->out, "  %%t%d = icmp sle i32 %%t%d, %%t%d\n", t + 10, t + 9, t + 8); }
+    if (!strcmp(mode, "idx"))  { sb_put(&c->out, "  %%t%d = and i32 %%t%d, %%t%d\n", t + 11, t + 1, t + 6);
+                                 sb_put(&c->out, "  %%t%d = or i32 %%t%d, %%t%d\n", t + 9, t + 5, t + 11);
+                                 sb_put(&c->out, "  %%t%d = icmp sle i32 %%t%d, %%t%d\n", t + 10, t + 9, t + 8); }
+    sb_put(&c->out, "  %%t%d = select i1 %%t%d, i32 %%t%d, i32 %%t%d\n", t + 12, t + 10, t + 9, t); /* j */
+    if (!strcmp(dty, "float"))
+      sb_put(&c->out, "  %%t%d = call spir_func float @_Z23intel_sub_group_shufflefj(float %%t%d, i32 %%t%d) #0\n", t + 13, a, t + 12);
+    else
+      sb_put(&c->out, "  %%t%d = call spir_func i32 @_Z23intel_sub_group_shuffleij(i32 %%t%d, i32 %%t%d) #0\n", t + 13, a, t + 12);
+    c->tmp = t + 14;
+    CK(put_val(c, dst, dty, t + 13));
+    if (pdst[0]) CK(put_val(c, pdst, "i1", t + 10));
     return 0;
   }
 
   /* ---- address space conversion (flat: identity) --------------------------------- */
-  if (!strncmp(op, "cvta.to.global.u64", 18) || !strncmp(op, "cvta.to.local.u64", 18)) {
-    int v = slot_load(c, o2, "i64");
-    slot_store(c, o1, "i64", v);
+  if (!strcmp(op, "cvta.to.global.u64")) {
+    int v = get_val(c, o2, "i64"); CK(v);
+    CK(put_val(c, o1, "i64", v));
     return 0;
   }
 
   /* ---- control flow ---------------------------------------------------------------- */
-  if (!strcmp(op, "bra")) {
+  if (!strcmp(op, "bra") || !strcmp(op, "bra.uni")) {
     sb_put(&c->out, "  br label %%%s\n", o1[0] == '$' ? o1 + 1 : o1);
     return 1; /* terminated */
   }
@@ -319,6 +556,7 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
 
   snprintf(c->fail, 160, "unsupported PTX opcode: %s", op);
   return 2;
+#undef CK
 }
 
 /* ---- the translator entry -------------------------------------------------------- */
@@ -335,8 +573,17 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   const char *entry = strstr(ptx, entry_pat);
   if (!entry) { snprintf(err, err_cap, "kernel %s not found in PTX", kernel_name); return -1; }
   const char *brace = strchr(entry, '{');
-  const char *end = ptx + strlen(ptx);
   if (!brace) { snprintf(err, err_cap, "entry %s has no body", kernel_name); return -1; }
+  /* body ends at the MATCHING brace (files may hold several kernels) */
+  const char *end = NULL;
+  {
+    int depth = 0;
+    for (const char *q = brace; *q; q++) {
+      if (*q == '{') depth++;
+      else if (*q == '}' && --depth == 0) { end = q; break; }
+    }
+    if (!end) { snprintf(err, err_cap, "entry %s body is not closed", kernel_name); return -1; }
+  }
 
   /* parse the parameter list: lines between '(' and ')' of the signature */
   const char *paren = strchr(entry, '(');
@@ -363,6 +610,54 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     p = nl + 1;
   }
 
+  /* __shared__ inventory: ".shared .align A .b8 NAME[SIZE];" in the body or at module scope */
+  {
+    const char *scopes[2][2] = { { ptx, NULL }, { brace, end } };
+    const char *first_fn = strstr(ptx, ".entry");
+    const char *f2 = strstr(ptx, ".func");
+    if (f2 && (!first_fn || f2 < first_fn)) first_fn = f2;
+    scopes[0][1] = first_fn ? first_fn : ptx;
+    for (int sc = 0; sc < 2; sc++) {
+      for (const char *q = scopes[sc][0]; q && q < scopes[sc][1];) {
+        const char *nl = strchr(q, '\n');
+        if (!nl || nl > scopes[sc][1]) nl = scopes[sc][1];
+        size_t len = (size_t)(nl - q);
+        if (len > 0 && len < LINE_MAX) {
+          char line[LINE_MAX];
+          memcpy(line, q, len); line[len] = 0;
+          char *t = line;
+          while (*t == ' ' || *t == '\t') t++;
+          if (!strncmp(t, ".shared", 7)) {
+            int align = 4, size = 0;
+            char name[128] = "";
+            const char *al = strstr(t, ".align");
+            if (al) align = atoi(al + 6);
+            const char *lb = strrchr(t, '[');
+            const char *b8 = strstr(t, ".b8");
+            if (!b8 || !lb) { snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .shared form: %s", t); return 2; }
+            const char *nm = b8 + 3;
+            while (*nm == ' ') nm++;
+            size_t nl2 = (size_t)(lb - nm);
+            if (nl2 >= sizeof name) nl2 = sizeof name - 1;
+            memcpy(name, nm, nl2); name[nl2] = 0;
+            size = atoi(lb + 1);
+            if (c.nshared >= 16 || size <= 0 || align <= 0) {
+              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: .shared %s", name); return 2;
+            }
+            int off = (c.shared_bytes + align - 1) / align * align;
+            snprintf(c.shared[c.nshared].name, 128, "%s", name);
+            c.shared[c.nshared].offset = off;
+            c.shared[c.nshared].size = size;
+            c.nshared++;
+            c.shared_bytes = off + size;
+          }
+        }
+        if (nl >= scopes[sc][1]) break;
+        q = nl + 1;
+      }
+    }
+  }
+
   /* register inventory pre-pass: every %-register token in every statement
      gets an entry-block alloca slot (opcode-agnostic — st.global has its
      value operand in second position, predicated lines their predicate
@@ -381,7 +676,11 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       while (t) {
         size_t tl = strlen(t);
         if (tl && t[tl - 1] == ';') t[tl - 1] = 0;
-        if (t[0] == '%' && !strpbrk(t, "<>[]")) slot_type_of(&c, t);
+        if (t[0] == '%' && !strpbrk(t, "<>[]")) {
+          char *bar = strchr(t, '|');            /* shfl d|p: two destinations */
+          if (bar) { *bar = 0; slot_type_of(&c, t); if (bar[1] == '%') slot_type_of(&c, bar + 1); }
+          else slot_type_of(&c, t);
+        }
         t = strtok(NULL, " \t,");
       }
     }
@@ -405,17 +704,14 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     q = nl + 1;
   }
 
-  /* ---- module header ---- */
-  sb_put(&c.out, "; Generated by Bare CUDA Arc ptx2llvm (v0) — kernel %s\n", kernel_name);
-  sb_put(&c.out, "target triple = \"spir64-unknown-unknown\"\n\n");
-  sb_put(&c.out, "declare spir_func i64 @_Z12get_local_idj(i32)\n");
-  sb_put(&c.out, "declare spir_func i64 @_Z12get_group_idj(i32)\n\n");
+  /* ---- the kernel body is generated first; the module header (declarations of exactly the builtins
+     used, the pooled __shared__ allocation) is assembled after the walk ---- */
   sb_put(&c.out, "define spir_kernel void @%s(", kernel_name);
   for (int i = 0; i < c.nparams; i++) {
     const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : (c.params[i].ptype == 'f' ? "float" : "i32");
     sb_put(&c.out, "%s%s %%%s", i ? ", " : "", lt, c.params[i].name);
   }
-  sb_put(&c.out, ", i32 %%_ntid_x) {\n");
+  sb_put(&c.out, ", i32 %%_ntid_x)%s {\n", "@@KMD@@");
   sb_put(&c.out, "entry:\n");
   for (int i = 0; i < c.nregs; i++)
     sb_put(&c.out, "  %%slot.%s = alloca %s, align 8\n", c.regs[i].name + 1, c.regs[i].ty);
@@ -445,35 +741,45 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
         continue;
       }
 
-      /* predicated branch: @%p bra $L — three words: predicate, opcode, label */
+      /* predicated statement: @%p / @!%p <stmt>. Branch -> conditional br; anything else is
+         guarded: br i1 p, %pexecN, %pskipN */
+      int pred_reg = 0, pred_neg = 0, pexec = -1;
+      char pred[96] = "";
       if (*s == '@') {
-        char pred[96], w2[96], lab[96];
         char *sp = s + 1;
+        if (*sp == '!') { pred_neg = 1; sp++; }
         char *w = pred;
-        int words = 0;
-        char *words_p[3] = { pred, w2, lab };
-        while (words < 3) {
-          while (*sp == ' ') sp++;
-          if (!*sp) break;
-          w = words_p[words];
-          while (*sp && *sp != ' ') *w++ = *sp++;
-          *w = 0;
-          words++;
+        while (*sp && *sp != ' ' && *sp != '\t' && (size_t)(w - pred) < sizeof pred - 1) *w++ = *sp++;
+        *w = 0;
+        while (*sp == ' ' || *sp == '\t') sp++;
+        if (pred[0] != '%' || !*sp) { snprintf(c.fail, 160, "bad predicated stmt: %s", s); rc = 2; break; }
+        pred_reg = 1;
+        s = sp;
+        if (!strncmp(s, "bra", 3) && (s[3] == ' ' || s[3] == '\t' || !strncmp(s + 3, ".uni", 4))) {
+          char lab[96];
+          char *lp = s + 3;
+          if (!strncmp(lp, ".uni", 4)) lp += 4;
+          while (*lp == ' ' || *lp == '\t') lp++;
+          snprintf(lab, sizeof lab, "%s", lp);
+          size_t ll = strlen(lab);
+          while (ll && (lab[ll - 1] == ';' || lab[ll - 1] == ' ')) lab[--ll] = 0;
+          if (lab[0] == '$') memmove(lab, lab + 1, ll);
+          int pv = slot_load(&c, pred, "i1");
+          int fall = c.tmp++;
+          if (pred_neg) sb_put(&c.out, "  br i1 %%t%d, label %%fall%d, label %%%s\n", pv, fall, lab);
+          else sb_put(&c.out, "  br i1 %%t%d, label %%%s, label %%fall%d\n", pv, lab, fall);
+          sb_put(&c.out, "fall%d:\n", fall);
+          terminated = 0;
+          q = nl + 1;
+          continue;
         }
-        if (words < 3) { snprintf(c.fail, 160, "truncated predicated stmt: %s", s); rc = 2; break; }
-        if (strcmp(w2, "bra") != 0) { snprintf(c.fail, 160, "@pred with non-bra: %s", w2); rc = 2; break; }
-        if (pred[0] != '%') { snprintf(c.fail, 160, "bad predicate @%s", pred); rc = 2; break; }
-        size_t ll = strlen(lab);
-        if (ll && lab[ll - 1] == ';') lab[--ll] = 0;
-        if (lab[0] == '$') memmove(lab, lab + 1, ll);
         int pv = slot_load(&c, pred, "i1");
-        int fall = c.tmp++;
-        sb_put(&c.out, "  br i1 %%t%d, label %%%s, label %%fall%d\n", pv, lab, fall);
-        sb_put(&c.out, "fall%d:\n", fall);
-        terminated = 0;
-        q = nl + 1;
-        continue;
+        pexec = c.tmp++;
+        if (pred_neg) sb_put(&c.out, "  br i1 %%t%d, label %%pskip%d, label %%pexec%d\n", pv, pexec, pexec);
+        else sb_put(&c.out, "  br i1 %%t%d, label %%pexec%d, label %%pskip%d\n", pv, pexec, pexec);
+        sb_put(&c.out, "pexec%d:\n", pexec);
       }
+      (void)pred_reg;
 
       /* strip ';' and tokenize */
       size_t sl = strlen(s);
@@ -487,6 +793,11 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
       int trc = exec_stmt(&c, tok, ntok);
       if (trc == 2) { rc = 2; break; }
       terminated = (trc == 1);
+      if (pexec >= 0) {
+        if (!terminated) sb_put(&c.out, "  br label %%pskip%d\n", pexec);
+        sb_put(&c.out, "pskip%d:\n", pexec);
+        terminated = 0;
+      }
     }
     if (nl >= end) break;
     q = nl + 1;
@@ -494,9 +805,43 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
 
   if (!terminated && !rc) sb_put(&c.out, "  ret void\n");
   sb_put(&c.out, "}\n");
+
+  /* ---- module header, assembled now that the body's needs are known ---- */
+  sbuf hdr = { 0 };
+  sb_put(&hdr, "; Generated by Bare CUDA Arc ptx2llvm — kernel %s\n", kernel_name);
+  sb_put(&hdr, "target triple = \"spir64-unknown-unknown\"\n\n");
+  sb_put(&hdr, "declare spir_func i64 @_Z12get_local_idj(i32)\n");
+  sb_put(&hdr, "declare spir_func i64 @_Z12get_group_idj(i32)\n");
+  sb_put(&hdr, "declare spir_func i64 @_Z14get_num_groupsj(i32)\n");
+  if (c.uses_barrier) sb_put(&hdr, "declare spir_func void @_Z7barrierj(i32) #0\n");
+  if (c.uses_fma) sb_put(&hdr, "declare float @llvm.fma.f32(float, float, float)\n");
+  if (c.uses_subgroups) {
+    sb_put(&hdr, "declare spir_func i32 @_Z22get_sub_group_local_idv()\n");
+    sb_put(&hdr, "declare spir_func float @_Z23intel_sub_group_shufflefj(float, i32) #0\n");
+    sb_put(&hdr, "declare spir_func i32 @_Z23intel_sub_group_shuffleij(i32, i32) #0\n");
+  }
+  if (c.nshared)
+    sb_put(&hdr, "@__bca_shared = internal addrspace(3) global [%d x i8] undef, align 16\n", c.shared_bytes);
+  sb_put(&hdr, "\n");
+  /* splice: header + body (with the kernel metadata attachment filled in) */
+  {
+    /* the kernel itself is convergent (as clang marks every OpenCL function) */
+    const char *kmd = c.uses_subgroups ? " #0 !intel_reqd_sub_group_size !901" : " #0";
+    char *mark = c.out.buf ? strstr(c.out.buf, "@@KMD@@") : NULL;
+    if (mark) {
+      *mark = 0;
+      sb_put(&hdr, "%s%s%s", c.out.buf, kmd, mark + 7);
+    }
+  }
   /* OpenCL C 2.0 module identity: llvm-spirv lowers the get_*_id calls to SPIR-V BuiltIn variables
-   * (LocalInvocationId / WorkgroupId) only when the module declares itself OpenCL. */
-  sb_put(&c.out, "\n!opencl.ocl.version = !{!900}\n!opencl.spir.version = !{!900}\n!900 = !{i32 2, i32 0}\n");
+   * only when the module declares itself OpenCL. Shuffles need one CUDA warp per sub-group: 32. */
+  sb_put(&hdr, "\n!opencl.ocl.version = !{!900}\n!opencl.spir.version = !{!900}\n!900 = !{i32 2, i32 0}\n");
+  if (c.uses_subgroups) sb_put(&hdr, "!901 = !{i32 32}\n");
+  /* barrier / sub-group shuffles / the kernel: convergent, so no optimisation duplicates them into divergent
+     control flow (jump threading did exactly that to blockSum's __syncthreads before this attribute) */
+  sb_put(&hdr, "attributes #0 = { convergent nounwind }\n");
+  free(c.out.buf);
+  c.out = hdr;
 
   if (rc == 2 || c.fail[0]) {
     snprintf(err, err_cap, "%s", c.fail);
