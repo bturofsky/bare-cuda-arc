@@ -546,6 +546,7 @@ register redeclarations.
 The goal is CUDA running on the Iris Xe GPU. Milestones 1, 2, 2b, printf, 2c, 4 and 5 (sections 18-26) were verified
 bitwise against the RTX 8000 ONLY on Intel's OpenCL CPU runtime — that proves the translation, not the GPU. The last
 Iris Xe GPU proof is section 17 (13/13 suites + A/B 12/12 at 971715e / de726db). Until each set passes on the Iris Xe
-(`--backend opencl --device gpu`), these milestones are TRANSLATION-VERIFIED, GPU-UNPROVEN. Specific GPU risk the CPU
-runtime cannot expose: warp emulation (vote, shfl, mma/ldmatrix helpers) assumes a 32-wide sub-group; the Iris Xe
-driver may pick 8 or 16 unless the kernel requires 32.
+(`--backend opencl --device gpu`), these milestones are TRANSLATION-VERIFIED, GPU-UNPROVEN. Warp emulation (vote, shfl,
+mma/ldmatrix helpers) needs a 32-wide sub-group; every such kernel already declares `SubgroupSize 32` in its SPIR-V
+(checked: hw/m4/k_mma_s8.spv), so a width the GPU cannot honour should fail the build, not return wrong data.
+GPU-run handoff: docs/HANDOFF_IRISXE_GPU_GATE_20261210.md.
