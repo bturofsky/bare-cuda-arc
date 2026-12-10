@@ -1,0 +1,9 @@
+# byte-exact: the shim registry keys modules by sha256 of the exact image
+*.ptx -text
+*.spv binary
+*.fatbin binary
+*.dll binary
+*.exe binary
+*.cmd text eol=crlf
+hw/shim/registry.txt -text
+hw/**/MANIFEST.json -text

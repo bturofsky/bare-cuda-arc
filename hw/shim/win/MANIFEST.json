@@ -1,0 +1,59 @@
+{
+ "compiler": "x86_64-w64-mingw32-gcc (GCC) 13-win32",
+ "files": {
+  "nvcuda.dll": {
+   "bytes": 433724,
+   "sha256": "9c967992729190849414bff38e5ae56c0f6245981dae69389aeffb777ec8523c",
+   "provenance": "shim/libcuda_arc.c, OpenCL.dll loaded at run time",
+   "exports": [
+    "cuCtxCreate_v2",
+    "cuCtxDestroy_v2",
+    "cuCtxGetCurrent",
+    "cuCtxSetCurrent",
+    "cuCtxSynchronize",
+    "cuDeviceGet",
+    "cuDeviceGetAttribute",
+    "cuDeviceGetCount",
+    "cuDeviceGetName",
+    "cuDevicePrimaryCtxRelease_v2",
+    "cuDevicePrimaryCtxRetain",
+    "cuDeviceTotalMem_v2",
+    "cuDriverGetVersion",
+    "cuEventCreate",
+    "cuEventDestroy_v2",
+    "cuEventElapsedTime",
+    "cuEventElapsedTime_v2",
+    "cuEventRecord",
+    "cuEventSynchronize",
+    "cuGetErrorName",
+    "cuGetErrorString",
+    "cuInit",
+    "cuLaunchKernel",
+    "cuMemAlloc_v2",
+    "cuMemcpyDtoD_v2",
+    "cuMemcpyDtoH_v2",
+    "cuMemcpyHtoD_v2",
+    "cuMemFree_v2",
+    "cuMemsetD32_v2",
+    "cuMemsetD8_v2",
+    "cuModuleGetFunction",
+    "cuModuleLoadData",
+    "cuModuleLoadDataEx",
+    "cuModuleUnload",
+    "cuStreamCreate",
+    "cuStreamDestroy_v2",
+    "cuStreamSynchronize"
+   ]
+  },
+  "shim_suite.exe": {
+   "bytes": 284725,
+   "sha256": "ecf494d736769c04edd86a0178c0d45cc524449ed33567697d06c788af7db64d",
+   "provenance": "test/shim_suite.c against NVIDIA cuda.h, linked to nvcuda.dll",
+   "imports": [
+    "KERNEL32.dll",
+    "msvcrt.dll",
+    "nvcuda.dll"
+   ]
+  }
+ }
+}

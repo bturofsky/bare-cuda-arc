@@ -199,3 +199,18 @@ shfl, simd, stream, isa_cache, gemm, perf (`evidence/suites_intel_cpu_runtime_20
 hand-written native-quality baseline (`test/perf_baseline.ll`, now size_t builtins + OpenCL identity so Intel's
 compiler accepts it) 2.888 ms -> **ratio 1.045x** (gate <= 2.0; an earlier run measured 1.098x). This is the CPU
 device; the Iris Xe GPU-clock ratio is the number that compares with Bare CUDA Metal's 1.446x and is pending.
+
+## 14. 2026-12-10 — Windows build of libcuda_arc: nvcuda.dll + an unmodified driver-API .exe (BUILT; NOT YET RUN)
+
+`scripts/build_shim_win.sh` (MinGW-w64 cross-compile on the Linux host; the Windows machine needs no compiler) builds
+`hw/shim/win/nvcuda.dll` (sha256:16 `9c96799272919084`) and `hw/shim/win/shim_suite.exe` (sha256:16 `ecf494d736769c04`,
+`test/shim_suite.c` against NVIDIA's CUDA 13.0 `cuda.h`, linked to `nvcuda.dll` as every Windows CUDA program is).
+Both -Werror clean. The shim now loads the OpenCL ICD loader at run time (`OpenCL.dll` / `libOpenCL.so.1`) instead of
+linking it, accepts `\`-separated and drive-letter registry paths, and tolerates CRLF registry lines; `.gitattributes`
+keeps PTX/registry bytes exact (the registry key is sha256 of the exact image). DLL imports: KERNEL32, msvcrt only.
+Exports: 37, identical to the Linux `libcuda.so.1` export list.
+Regression of the run-time-load change on Linux: the same `shim_suite` program through the rebuilt `libcuda.so.1` on the
+Intel CPU OpenCL runtime prints the SAME five output hashes as section 12 (`484a2c48…` `af2f623d…` `d6bf3cfb…`
+`d20b8a4c…` `5bb306a1…`), PASS, 0 failures, both honesty refusals intact.
+**Not yet executed on Windows** (no Windows host or Wine on the build machine): the Iris Xe run is
+`hw\shim\win\run_shim_suite.cmd gpu`; it passes only if it prints `SHIM SUITE: PASS` and the same five hashes.

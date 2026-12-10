@@ -1,8 +1,9 @@
 /*
  * libcuda_arc — the CUDA driver API on Intel GPUs (Bare CUDA Arc).
  *
- * Built as libcuda.so.1 (soname), so an UNMODIFIED CUDA driver-API program runs on an Intel device by putting this
- * library first on the loader path; the same binary still runs on NVIDIA with the real libcuda.
+ * Built as libcuda.so.1 (Linux soname) and as nvcuda.dll (Windows, MinGW cross-compile), so an UNMODIFIED CUDA
+ * driver-API program runs on an Intel device by putting this library first on the loader path (Linux) or next to the
+ * .exe (Windows: the application directory is searched before System32); the same binary still runs on NVIDIA.
  *
  * Bare contract:
  *   - Kernels are NEVER translated at run time. cuModuleLoadData hashes the module image (sha256 of the PTX text, or
@@ -19,6 +20,64 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#define EXPORT __declspec(dllexport)
+#define OPENCL_LIB "OpenCL.dll"
+static void *lib_open(const char *n) { return (void *)LoadLibraryA(n); }
+static void *lib_sym(void *h, const char *n) { return (void *)GetProcAddress((HMODULE)h, n); }
+#else
+#include <dlfcn.h>
+#define EXPORT __attribute__((visibility("default")))
+#define OPENCL_LIB "libOpenCL.so.1"
+static void *lib_open(const char *n) { return dlopen(n, RTLD_NOW | RTLD_LOCAL); }
+static void *lib_sym(void *h, const char *n) { return dlsym(h, n); }
+#endif
+
+/* OpenCL is loaded at run time (OpenCL.dll / libOpenCL.so.1, the vendor ICD loader): no link-time dependency, so the
+   same source builds as nvcuda.dll (MinGW cross-compile) and libcuda.so.1. */
+#define CL_FUNCS(X) X(clGetPlatformIDs) X(clGetDeviceIDs) X(clGetDeviceInfo) X(clCreateContext) \
+  X(clCreateCommandQueueWithProperties) X(clSVMAlloc) X(clSVMFree) X(clEnqueueSVMMemcpy) X(clEnqueueSVMMemFill) \
+  X(clCreateProgramWithIL) X(clBuildProgram) X(clGetProgramBuildInfo) X(clReleaseProgram) X(clCreateKernel) \
+  X(clSetKernelArgSVMPointer) X(clSetKernelArg) X(clEnqueueNDRangeKernel) X(clFinish) X(clReleaseCommandQueue) \
+  X(clEnqueueMarkerWithWaitList) X(clWaitForEvents) X(clGetEventProfilingInfo) X(clReleaseEvent)
+#define DECL_FN(f) static __typeof__(&f) p_##f;
+CL_FUNCS(DECL_FN)
+#define clGetPlatformIDs p_clGetPlatformIDs
+#define clGetDeviceIDs p_clGetDeviceIDs
+#define clGetDeviceInfo p_clGetDeviceInfo
+#define clCreateContext p_clCreateContext
+#define clCreateCommandQueueWithProperties p_clCreateCommandQueueWithProperties
+#define clSVMAlloc p_clSVMAlloc
+#define clSVMFree p_clSVMFree
+#define clEnqueueSVMMemcpy p_clEnqueueSVMMemcpy
+#define clEnqueueSVMMemFill p_clEnqueueSVMMemFill
+#define clCreateProgramWithIL p_clCreateProgramWithIL
+#define clBuildProgram p_clBuildProgram
+#define clGetProgramBuildInfo p_clGetProgramBuildInfo
+#define clReleaseProgram p_clReleaseProgram
+#define clCreateKernel p_clCreateKernel
+#define clSetKernelArgSVMPointer p_clSetKernelArgSVMPointer
+#define clSetKernelArg p_clSetKernelArg
+#define clEnqueueNDRangeKernel p_clEnqueueNDRangeKernel
+#define clFinish p_clFinish
+#define clReleaseCommandQueue p_clReleaseCommandQueue
+#define clEnqueueMarkerWithWaitList p_clEnqueueMarkerWithWaitList
+#define clWaitForEvents p_clWaitForEvents
+#define clGetEventProfilingInfo p_clGetEventProfilingInfo
+#define clReleaseEvent p_clReleaseEvent
+
+static int load_opencl(void) {
+  static int done = 0, ok = 0;
+  if (done) return ok;
+  done = 1;
+  void *h = lib_open(OPENCL_LIB);
+  if (!h) { fprintf(stderr, "libcuda_arc: cannot load %s\n", OPENCL_LIB); return 0; }
+  ok = 1;
+#define LOAD_FN(f) p_##f = (__typeof__(p_##f))lib_sym(h, #f); if (!p_##f) { fprintf(stderr, "libcuda_arc: %s missing in %s\n", #f, OPENCL_LIB); ok = 0; }
+  CL_FUNCS(LOAD_FN)
+  return ok;
+}
 
 typedef int CUresult;
 typedef int CUdevice;
@@ -35,8 +94,6 @@ enum {
   CUDA_ERROR_INVALID_CONTEXT = 201, CUDA_ERROR_NOT_FOUND = 500, CUDA_ERROR_NOT_READY = 600,
   CUDA_ERROR_LAUNCH_FAILED = 719, CUDA_ERROR_NOT_SUPPORTED = 801, CUDA_ERROR_UNKNOWN = 999
 };
-
-#define EXPORT __attribute__((visibility("default")))
 
 /* ---- sha256 (FIPS 180-4) ------------------------------------------------------------------------------------- */
 static const uint32_t K256[64] = {
@@ -102,6 +159,7 @@ static struct {
 
 static CUresult init_cl(void) {
   if (G.inited) return CUDA_SUCCESS;
+  if (!load_opencl()) return CUDA_ERROR_NO_DEVICE;
   const char *want = getenv("CUDA_ARC_DEVICE");
   cl_device_type ty = (want && !strcmp(want, "cpu")) ? CL_DEVICE_TYPE_CPU : CL_DEVICE_TYPE_GPU;
   cl_uint np = 0;
@@ -230,7 +288,10 @@ EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
       found = 1;
       /* spv path relative to the registry's directory */
       const char *slash = strrchr(G.registry, '/');
-      if (s[0] != '/' && slash) snprintf(spv, sizeof spv, "%.*s/%s", (int)(slash - G.registry), G.registry, s);
+      const char *bslash = strrchr(G.registry, '\\');                       /* Windows paths */
+      if (bslash && (!slash || bslash > slash)) slash = bslash;
+      int absolute = s[0] == '/' || s[0] == '\\' || (s[0] && s[1] == ':');
+      if (!absolute && slash) snprintf(spv, sizeof spv, "%.*s%c%s", (int)(slash - G.registry), G.registry, *slash, s);
       else snprintf(spv, sizeof spv, "%s", s);
       snprintf(sigs, sizeof sigs, " %s", line + off);
       break;
@@ -281,7 +342,7 @@ EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name
   if (err != CL_SUCCESS) return CUDA_ERROR_NOT_FOUND;
   struct CUfunc_st *f = calloc(1, sizeof *f);
   f->k = k;
-  while (*s && *s != ' ' && *s != '\n' && f->nargs < 31) f->kinds[f->nargs++] = *s++;
+  while (*s && *s != ' ' && *s != '\n' && *s != '\r' && f->nargs < 31) f->kinds[f->nargs++] = *s++;
   *fn = f;
   return CUDA_SUCCESS;
 }
