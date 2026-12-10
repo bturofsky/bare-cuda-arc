@@ -37,6 +37,21 @@ unsupported.
         [ hardware gate: clCreateProgramWithIL + launch on the Arc host (phase 2) ]
 ```
 
+## Status vs Bare CUDA Metal (2026-12-10)
+
+| Capability | Bare CUDA Metal (Apple) | Bare CUDA Arc (Intel) |
+|---|---|---|
+| Real CUDA kernels executing | M4 GPU, 14 suites | 12 suites on Intel OpenCL (CPU runtime); **Iris Xe GPU run pending** |
+| Bitwise vs RTX 8000 | vectorAdd | **12 cases**, incl. random-float reductions, shuffles, SGEMM 512^3 |
+| GEMM | cuBLAS -> MPS, ~1e-5 tolerance | **nvcc SGEMM kernel translated**, bitwise = RTX 8000, rel err 1.39e-5 (cuBLAS 1.36e-5) |
+| Shared memory, barriers, atomics, ISA-exact shuffles | yes | yes (sub-groups pinned to 32) |
+| Real / zstd / deflate fatbins, multi-kernel modules, streams + events | yes | yes |
+| CUDA driver API (unmodified programs) | shim | **libcuda_arc**: one binary, NVIDIA and Intel, identical output hashes |
+| AOT, no run-time translation; device-binary cache | `.metallib` | SPIR-V + `CL_PROGRAM_BINARIES` (0.68 ms reload) |
+| GPU-clock performance gate | 1.446x measured | pending the Iris Xe |
+
+See VERIFIED.md sections 8-12.
+
 ## Verified today (v0, all measured — see [VERIFIED.md](VERIFIED.md))
 
 | Gate | Proves | Result |

@@ -85,6 +85,10 @@ typedef struct {
   int nshared, shared_bytes;
 
   int uses_subgroups, uses_barrier, uses_fma;
+
+  /* destination census: how often each register is written, and its immediate if written once by mov <imm> */
+  struct { char name[16]; int writes; int has_imm; long long imm; } defs[MAX_REGS];
+  int ndefs;
 } ctx;
 
 /* ---- register classification ------------------------------------------------
@@ -304,6 +308,14 @@ static int special_reg(ctx *c, const char *src) {
   return -2; /* not a special register */
 }
 
+static int reg_is_full_mask(ctx *c, const char *reg) {
+  for (int i = 0; i < c->ndefs; i++)
+    if (!strcmp(c->defs[i].name, reg))
+      return c->defs[i].writes == 1 && c->defs[i].has_imm &&
+             ((c->defs[i].imm & 0xffffffffLL) == 0xffffffffLL);
+  return 0;
+}
+
 /* ---- statement executor ---------------------------------------------------------
    ops[0] is the opcode; ops[1..] are its operands (comma/space split).
    returns 0 ok, 1 terminator emitted, 2 hard-fail (c->fail set). */
@@ -521,7 +533,8 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     const char *mode = strstr(op, ".up.") ? "up" : strstr(op, ".down.") ? "down"
                      : strstr(op, ".bfly.") ? "bfly" : strstr(op, ".idx.") ? "idx" : NULL;
     if (!mode || !strstr(op, ".b32")) { snprintf(c->fail, 160, "unsupported PTX opcode: %s", op); return 2; }
-    if (ntok == 6 && strcmp(tok[5], "-1") && strcmp(tok[5], "0xffffffff") && strcmp(tok[5], "0xFFFFFFFF")) {
+    if (ntok == 6 && strcmp(tok[5], "-1") && strcmp(tok[5], "0xffffffff") && strcmp(tok[5], "0xFFFFFFFF") &&
+        !(tok[5][0] == '%' && reg_is_full_mask(c, tok[5]))) {
       snprintf(c->fail, 160, "shfl membermask %s (partial warps unsupported)", tok[5]); return 2;
     }
     if (ntok < 5 || ntok > 6) { snprintf(c->fail, 160, "shfl operand count %d", ntok - 1); return 2; }
@@ -711,6 +724,38 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           else slot_type_of(&c, t);
         }
         t = strtok(NULL, " \t,");
+      }
+    }
+    if (nl >= end) break;
+    q = nl + 1;
+  }
+
+  /* destination census (for constant-mask resolution): first operand of every statement is its destination */
+  for (const char *q = brace; q < end;) {
+    const char *nl = strchr(q, '\n');
+    if (!nl || nl > end) nl = end;
+    size_t len = (size_t)(nl - q);
+    if (len > 0 && len < LINE_MAX) {
+      char line[LINE_MAX];
+      memcpy(line, q, len); line[len] = 0;
+      char *s0 = line;
+      while (*s0 == ' ' || *s0 == '\t') s0++;
+      if (*s0 == '@') { while (*s0 && *s0 != ' ' && *s0 != '\t') s0++; while (*s0 == ' ' || *s0 == '\t') s0++; }
+      if (*s0 && *s0 != '.' && *s0 != '$' && *s0 != '/' && *s0 != '}' && *s0 != '{') {
+        char opw[64] = "", d[96] = "", src[96] = "";
+        if (sscanf(s0, "%63s %95[^,;], %95[^,;]", opw, d, src) >= 2 && d[0] == '%' &&
+            strncmp(opw, "st.", 3) && strncmp(opw, "bar", 3) && strncmp(opw, "bra", 3)) {
+          char *bar = strchr(d, '|'); if (bar) *bar = 0;
+          int k = -1;
+          for (int i = 0; i < c.ndefs; i++) if (!strcmp(c.defs[i].name, d)) { k = i; break; }
+          if (k < 0 && c.ndefs < MAX_REGS) { k = c.ndefs++; snprintf(c.defs[k].name, 16, "%s", d); }
+          if (k >= 0) {
+            c.defs[k].writes++;
+            char *sv = src; while (*sv == ' ') sv++;
+            if (!strncmp(opw, "mov.", 4) && is_int_imm(sv)) { c.defs[k].has_imm = 1; c.defs[k].imm = imm_value(sv); }
+            else c.defs[k].has_imm = 0;
+          }
+        }
       }
     }
     if (nl >= end) break;

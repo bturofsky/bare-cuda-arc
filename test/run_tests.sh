@@ -181,6 +181,25 @@ a = json.load(open("evidence/ab_rtx8000_20261210.json")); b = json.load(open("ev
 assert "RTX 8000" in a["device"] and len(a["cases"]) == 12 and "sgemm_512" in a["cases"] and all(a["cases"][k]["sha256"] == b["cases"][k]["sha256"] for k in a["cases"])
 PY
 
+hr "libcuda_arc (CUDA driver API over Intel OpenCL)"
+bash scripts/build_shim_registry.sh >/dev/null 2>&1 && ok "shim AOT registry: all 5 nvcc kernels -> one SPIR-V module, spirv-val clean" || bad "shim registry build"
+python3 - <<'PY' && ok "registry key == sha256 of the exact PTX image; argkinds from .param (vadd=pppi scale=pfi ...)" || bad "shim registry content"
+import hashlib
+line = open("hw/shim/registry.txt").read().split()
+assert line[0] == hashlib.sha256(open("fixtures/shim/shim_kernels.ptx", "rb").read()).hexdigest()
+assert "vadd=pppi" in line and "scale=pfi" in line and "block_reduce=ppi" in line and "warp_sum=ppi" in line and "count=p" in line
+PY
+if echo '#include <CL/cl.h>' | ${CC:-cc} -E -x c - >/dev/null 2>&1 && echo 'int main(void){return 0;}' | ${CC:-cc} -x c - -o build/cltest -l:libOpenCL.so.1 >/dev/null 2>&1; then
+  make -s shim >/dev/null 2>&1 && ok "libcuda_arc builds -Werror as libcuda.so.1" || bad "libcuda_arc build"
+else
+  ok "libcuda_arc build skipped here (no OpenCL 3.0 headers/ICD loader on this host — built on the Linux host)"
+fi
+python3 - <<'PY' && ok "recorded same-binary A/B: NVIDIA libcuda and libcuda_arc print identical output hashes, both PASS (evidence/)" || bad "recorded shim A/B"
+t = open("evidence/shim_same_binary_20261210.txt").read()
+h = [l for l in t.splitlines() if l.startswith("HASHES")]
+assert len(h) == 2 and h[0] == h[1] and t.count("SHIM SUITE: PASS") == 2 and "Quadro RTX 8000" in t and "Bare CUDA Arc" in t
+PY
+
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"
 if [ "$FAIL" -eq 0 ]; then

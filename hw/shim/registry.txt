@@ -1,0 +1,1 @@
+433bfca2d622689a5ac606e921a6e3e37d880096fe7a933de00d83b1c39348fd shim_kernels.spv vadd=pppi scale=pfi block_reduce=ppi warp_sum=ppi count=p

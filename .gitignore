@@ -7,3 +7,5 @@ ptx2llvm
 ptx2llvm.bin
 .DS_Store
 __pycache__/
+hw/shim/lib/
+shim_suite

@@ -1,0 +1,351 @@
+/*
+ * libcuda_arc — the CUDA driver API on Intel GPUs (Bare CUDA Arc).
+ *
+ * Built as libcuda.so.1 (soname), so an UNMODIFIED CUDA driver-API program runs on an Intel device by putting this
+ * library first on the loader path; the same binary still runs on NVIDIA with the real libcuda.
+ *
+ * Bare contract:
+ *   - Kernels are NEVER translated at run time. cuModuleLoadData hashes the module image (sha256 of the PTX text, or
+ *     of the whole fatbin) and loads the SPIR-V that was compiled ahead of time for it (scripts/build_shim_registry.sh,
+ *     registry file named by $CUDA_ARC_REGISTRY). An image with no AOT artifact -> CUDA_ERROR_NOT_SUPPORTED.
+ *   - Device memory is OpenCL coarse-grain SVM: CUdeviceptr values are real device addresses, so CUDA-style pointer
+ *     arithmetic (d + offset) is valid, exactly as the translated kernels expect.
+ *   - Only what is implemented is claimed: 2-D/3-D grids, dynamic shared memory, unknown attributes -> NOT_SUPPORTED.
+ * Device choice: $CUDA_ARC_DEVICE = gpu (default) | cpu (Intel's CPU OpenCL runtime, functional pre-check).
+ */
+#define CL_TARGET_OPENCL_VERSION 300
+#include <CL/cl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int CUresult;
+typedef int CUdevice;
+typedef unsigned long long CUdeviceptr;
+typedef struct CUctx_st *CUcontext;
+typedef struct CUmod_st *CUmodule;
+typedef struct CUfunc_st *CUfunction;
+typedef struct CUstream_st *CUstream;
+typedef struct CUevent_st *CUevent;
+
+enum {
+  CUDA_SUCCESS = 0, CUDA_ERROR_INVALID_VALUE = 1, CUDA_ERROR_OUT_OF_MEMORY = 2, CUDA_ERROR_NOT_INITIALIZED = 3,
+  CUDA_ERROR_NO_DEVICE = 100, CUDA_ERROR_INVALID_DEVICE = 101, CUDA_ERROR_INVALID_IMAGE = 200,
+  CUDA_ERROR_INVALID_CONTEXT = 201, CUDA_ERROR_NOT_FOUND = 500, CUDA_ERROR_NOT_READY = 600,
+  CUDA_ERROR_LAUNCH_FAILED = 719, CUDA_ERROR_NOT_SUPPORTED = 801, CUDA_ERROR_UNKNOWN = 999
+};
+
+#define EXPORT __attribute__((visibility("default")))
+
+/* ---- sha256 (FIPS 180-4) ------------------------------------------------------------------------------------- */
+static const uint32_t K256[64] = {
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+  0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+  0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+  0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+  0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+  0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+  0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+  0xc67178f2};
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha256_block(uint32_t h[8], const unsigned char *p) {
+  uint32_t w[64];
+  for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+  for (int i = 16; i < 64; i++) {
+    uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+  for (int i = 0; i < 64; i++) {
+    uint32_t t1 = hh + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
+    uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+    hh = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+  }
+  h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+static void sha256_hex(const void *data, size_t len, char out[65]) {
+  uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  const unsigned char *p = data;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) sha256_block(h, p + i);
+  unsigned char tail[128] = {0};
+  size_t r = len - i;
+  memcpy(tail, p + i, r);
+  tail[r] = 0x80;
+  size_t tl = (r + 9 <= 64) ? 64 : 128;
+  uint64_t bits = (uint64_t)len * 8;
+  for (int k = 0; k < 8; k++) tail[tl - 1 - k] = (unsigned char)(bits >> (8 * k));
+  sha256_block(h, tail);
+  if (tl == 128) sha256_block(h, tail + 64);
+  for (int k = 0; k < 8; k++) sprintf(out + 8 * k, "%08x", h[k]);
+}
+
+/* ---- state ---------------------------------------------------------------------------------------------------- */
+struct CUctx_st { int dummy; };
+struct CUstream_st { cl_command_queue q; };
+struct CUevent_st { cl_event e; };
+struct CUfunc_st { cl_kernel k; char kinds[32]; int nargs; };
+struct CUmod_st { cl_program p; char spv[1600]; char sigs[2048]; };
+
+static struct {
+  int inited;
+  cl_platform_id plat;
+  cl_device_id dev;
+  cl_context ctx;
+  cl_command_queue q;
+  struct CUctx_st ctxobj;
+  CUcontext current;
+  char registry[1024];
+} G;
+
+static CUresult init_cl(void) {
+  if (G.inited) return CUDA_SUCCESS;
+  const char *want = getenv("CUDA_ARC_DEVICE");
+  cl_device_type ty = (want && !strcmp(want, "cpu")) ? CL_DEVICE_TYPE_CPU : CL_DEVICE_TYPE_GPU;
+  cl_uint np = 0;
+  if (clGetPlatformIDs(0, NULL, &np) != CL_SUCCESS || np == 0) return CUDA_ERROR_NO_DEVICE;
+  cl_platform_id plats[16];
+  if (np > 16) np = 16;
+  clGetPlatformIDs(np, plats, NULL);
+  for (cl_uint i = 0; i < np && !G.dev; i++) {
+    cl_device_id d; cl_uint nd = 0;
+    if (clGetDeviceIDs(plats[i], ty, 1, &d, &nd) != CL_SUCCESS || nd == 0) continue;
+    char vendor[256] = "";
+    clGetDeviceInfo(d, CL_DEVICE_VENDOR, sizeof vendor, vendor, NULL);
+    if (strstr(vendor, "Intel")) { G.plat = plats[i]; G.dev = d; }
+  }
+  if (!G.dev) return CUDA_ERROR_NO_DEVICE;
+  cl_int err;
+  G.ctx = clCreateContext(NULL, 1, &G.dev, NULL, NULL, &err);
+  if (err != CL_SUCCESS) return CUDA_ERROR_UNKNOWN;
+  cl_queue_properties props[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
+  G.q = clCreateCommandQueueWithProperties(G.ctx, G.dev, props, &err);
+  if (err != CL_SUCCESS) return CUDA_ERROR_UNKNOWN;
+  const char *reg = getenv("CUDA_ARC_REGISTRY");
+  snprintf(G.registry, sizeof G.registry, "%s", reg ? reg : "registry.txt");
+  G.inited = 1;
+  return CUDA_SUCCESS;
+}
+
+static cl_command_queue qof(CUstream s) { return s ? s->q : G.q; }
+
+/* ---- init / device -------------------------------------------------------------------------------------------- */
+EXPORT CUresult cuInit(unsigned flags) { (void)flags; return init_cl(); }
+EXPORT CUresult cuDriverGetVersion(int *v) { if (!v) return CUDA_ERROR_INVALID_VALUE; *v = 12040; return CUDA_SUCCESS; }
+EXPORT CUresult cuDeviceGetCount(int *n) { if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED; *n = 1; return CUDA_SUCCESS; }
+EXPORT CUresult cuDeviceGet(CUdevice *d, int ord) {
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  if (ord != 0) return CUDA_ERROR_INVALID_DEVICE;
+  *d = 0; return CUDA_SUCCESS;
+}
+EXPORT CUresult cuDeviceGetName(char *name, int len, CUdevice d) {
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  (void)d;
+  char n[256] = "";
+  clGetDeviceInfo(G.dev, CL_DEVICE_NAME, sizeof n, n, NULL);
+  snprintf(name, (size_t)len, "%s (Bare CUDA Arc)", n);
+  return CUDA_SUCCESS;
+}
+EXPORT CUresult cuDeviceTotalMem_v2(size_t *bytes, CUdevice d) {
+  (void)d; cl_ulong m = 0;
+  clGetDeviceInfo(G.dev, CL_DEVICE_GLOBAL_MEM_SIZE, sizeof m, &m, NULL);
+  *bytes = (size_t)m; return CUDA_SUCCESS;
+}
+EXPORT CUresult cuDeviceGetAttribute(int *v, int attrib, CUdevice d) {
+  (void)d;
+  cl_uint cu = 0; size_t wg = 0;
+  switch (attrib) {
+    case 1: clGetDeviceInfo(G.dev, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof wg, &wg, NULL); *v = (int)wg; return CUDA_SUCCESS; /* MAX_THREADS_PER_BLOCK */
+    case 10: *v = 32; return CUDA_SUCCESS;                                                                               /* WARP_SIZE */
+    case 16: clGetDeviceInfo(G.dev, CL_DEVICE_MAX_COMPUTE_UNITS, sizeof cu, &cu, NULL); *v = (int)cu; return CUDA_SUCCESS; /* MULTIPROCESSOR_COUNT */
+    default: return CUDA_ERROR_NOT_SUPPORTED;
+  }
+}
+
+/* ---- contexts ------------------------------------------------------------------------------------------------- */
+EXPORT CUresult cuCtxCreate_v2(CUcontext *c, unsigned flags, CUdevice d) {
+  (void)flags; (void)d;
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  G.current = &G.ctxobj; *c = G.current; return CUDA_SUCCESS;
+}
+EXPORT CUresult cuCtxDestroy_v2(CUcontext c) { (void)c; clFinish(G.q); G.current = NULL; return CUDA_SUCCESS; }
+EXPORT CUresult cuDevicePrimaryCtxRetain(CUcontext *c, CUdevice d) { return cuCtxCreate_v2(c, 0, d); }
+EXPORT CUresult cuDevicePrimaryCtxRelease_v2(CUdevice d) { (void)d; return CUDA_SUCCESS; }
+EXPORT CUresult cuCtxSetCurrent(CUcontext c) { G.current = c; return CUDA_SUCCESS; }
+EXPORT CUresult cuCtxGetCurrent(CUcontext *c) { *c = G.current; return CUDA_SUCCESS; }
+EXPORT CUresult cuCtxSynchronize(void) { return clFinish(G.q) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED; }
+
+/* ---- memory (coarse-grain SVM: CUdeviceptr is a real device address) ----------------------------------------- */
+EXPORT CUresult cuMemAlloc_v2(CUdeviceptr *p, size_t bytes) {
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  void *m = clSVMAlloc(G.ctx, CL_MEM_READ_WRITE, bytes ? bytes : 4, 0);
+  if (!m) return CUDA_ERROR_OUT_OF_MEMORY;
+  *p = (CUdeviceptr)(uintptr_t)m; return CUDA_SUCCESS;
+}
+EXPORT CUresult cuMemFree_v2(CUdeviceptr p) { clFinish(G.q); clSVMFree(G.ctx, (void *)(uintptr_t)p); return CUDA_SUCCESS; }
+EXPORT CUresult cuMemcpyHtoD_v2(CUdeviceptr dst, const void *src, size_t n) {
+  return clEnqueueSVMMemcpy(G.q, CL_TRUE, (void *)(uintptr_t)dst, src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+EXPORT CUresult cuMemcpyDtoH_v2(void *dst, CUdeviceptr src, size_t n) {
+  return clEnqueueSVMMemcpy(G.q, CL_TRUE, dst, (void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+EXPORT CUresult cuMemcpyDtoD_v2(CUdeviceptr dst, CUdeviceptr src, size_t n) {
+  return clEnqueueSVMMemcpy(G.q, CL_TRUE, (void *)(uintptr_t)dst, (void *)(uintptr_t)src, n, 0, NULL, NULL) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+EXPORT CUresult cuMemsetD32_v2(CUdeviceptr dst, unsigned v, size_t n) {
+  return clEnqueueSVMMemFill(G.q, (void *)(uintptr_t)dst, &v, 4, n * 4, 0, NULL, NULL) == CL_SUCCESS && clFinish(G.q) == CL_SUCCESS
+             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+EXPORT CUresult cuMemsetD8_v2(CUdeviceptr dst, unsigned char v, size_t n) {
+  return clEnqueueSVMMemFill(G.q, (void *)(uintptr_t)dst, &v, 1, n, 0, NULL, NULL) == CL_SUCCESS && clFinish(G.q) == CL_SUCCESS
+             ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+
+/* ---- modules: AOT registry lookup, never run-time translation ------------------------------------------------ */
+static size_t image_len(const void *image) {
+  const unsigned char *b = image;
+  if (b[0] == 0x50 && b[1] == 0xed && b[2] == 0x55 && b[3] == 0xba) {           /* fatbin magic 0xBA55ED50 */
+    uint16_t hdr; uint64_t fat;
+    memcpy(&hdr, b + 6, 2); memcpy(&fat, b + 8, 8);
+    return (size_t)hdr + (size_t)fat;
+  }
+  return strlen((const char *)image);                                          /* PTX text */
+}
+
+EXPORT CUresult cuModuleLoadData(CUmodule *m, const void *image) {
+  if (!G.inited) return CUDA_ERROR_NOT_INITIALIZED;
+  if (!image || !m) return CUDA_ERROR_INVALID_VALUE;
+  char sha[65];
+  sha256_hex(image, image_len(image), sha);
+  FILE *f = fopen(G.registry, "r");
+  if (!f) { fprintf(stderr, "libcuda_arc: no AOT registry at %s\n", G.registry); return CUDA_ERROR_NOT_SUPPORTED; }
+  char line[4096], spv[1600] = "", sigs[2048] = "";
+  int found = 0;
+  while (fgets(line, sizeof line, f)) {
+    char h[80], s[512];
+    int off = 0;
+    if (sscanf(line, "%79s %511s %n", h, s, &off) >= 2 && !strcmp(h, sha)) {
+      found = 1;
+      /* spv path relative to the registry's directory */
+      const char *slash = strrchr(G.registry, '/');
+      if (s[0] != '/' && slash) snprintf(spv, sizeof spv, "%.*s/%s", (int)(slash - G.registry), G.registry, s);
+      else snprintf(spv, sizeof spv, "%s", s);
+      snprintf(sigs, sizeof sigs, " %s", line + off);
+      break;
+    }
+  }
+  fclose(f);
+  if (!found) {
+    fprintf(stderr, "libcuda_arc: module %.16s has no AOT SPIR-V (no run-time translation by design)\n", sha);
+    return CUDA_ERROR_NOT_SUPPORTED;
+  }
+  FILE *sf = fopen(spv, "rb");
+  if (!sf) return CUDA_ERROR_NOT_FOUND;
+  fseek(sf, 0, SEEK_END); long n = ftell(sf); fseek(sf, 0, SEEK_SET);
+  unsigned char *il = malloc((size_t)n);
+  if (fread(il, 1, (size_t)n, sf) != (size_t)n) { fclose(sf); free(il); return CUDA_ERROR_INVALID_IMAGE; }
+  fclose(sf);
+  cl_int err;
+  cl_program p = clCreateProgramWithIL(G.ctx, il, (size_t)n, &err);
+  free(il);
+  if (err != CL_SUCCESS) return CUDA_ERROR_INVALID_IMAGE;
+  if (clBuildProgram(p, 1, &G.dev, "", NULL, NULL) != CL_SUCCESS) {
+    char log[4096] = "";
+    clGetProgramBuildInfo(p, G.dev, CL_PROGRAM_BUILD_LOG, sizeof log, log, NULL);
+    fprintf(stderr, "libcuda_arc: build failed: %.400s\n", log);
+    clReleaseProgram(p);
+    return CUDA_ERROR_INVALID_IMAGE;
+  }
+  struct CUmod_st *mod = calloc(1, sizeof *mod);
+  mod->p = p;
+  snprintf(mod->spv, sizeof mod->spv, "%s", spv);
+  snprintf(mod->sigs, sizeof mod->sigs, "%s", sigs);
+  *m = mod;
+  return CUDA_SUCCESS;
+}
+EXPORT CUresult cuModuleLoadDataEx(CUmodule *m, const void *image, unsigned n, void *opts, void **vals) {
+  (void)n; (void)opts; (void)vals; return cuModuleLoadData(m, image);
+}
+EXPORT CUresult cuModuleUnload(CUmodule m) { if (m) { clReleaseProgram(m->p); free(m); } return CUDA_SUCCESS; }
+EXPORT CUresult cuModuleGetFunction(CUfunction *fn, CUmodule m, const char *name) {
+  if (!m || !fn || !name) return CUDA_ERROR_INVALID_VALUE;
+  char key[300];
+  snprintf(key, sizeof key, " %s=", name);
+  const char *s = strstr(m->sigs, key);
+  if (!s) return CUDA_ERROR_NOT_FOUND;
+  s += strlen(key);
+  cl_int err;
+  cl_kernel k = clCreateKernel(m->p, name, &err);
+  if (err != CL_SUCCESS) return CUDA_ERROR_NOT_FOUND;
+  struct CUfunc_st *f = calloc(1, sizeof *f);
+  f->k = k;
+  while (*s && *s != ' ' && *s != '\n' && f->nargs < 31) f->kinds[f->nargs++] = *s++;
+  *fn = f;
+  return CUDA_SUCCESS;
+}
+
+/* ---- launch ----------------------------------------------------------------------------------------------------- */
+EXPORT CUresult cuLaunchKernel(CUfunction f, unsigned gx, unsigned gy, unsigned gz, unsigned bx, unsigned by,
+                               unsigned bz, unsigned shmem, CUstream st, void **params, void **extra) {
+  if (!f) return CUDA_ERROR_INVALID_VALUE;
+  if (gy != 1 || gz != 1 || by != 1 || bz != 1 || shmem != 0 || extra) return CUDA_ERROR_NOT_SUPPORTED;
+  for (int i = 0; i < f->nargs; i++) {
+    cl_int rc;
+    if (f->kinds[i] == 'p') rc = clSetKernelArgSVMPointer(f->k, (cl_uint)i, (void *)(uintptr_t)*(CUdeviceptr *)params[i]);
+    else rc = clSetKernelArg(f->k, (cl_uint)i, 4, params[i]);                  /* 'i' int32 / 'f' float */
+    if (rc != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+  }
+  cl_uint ntid = bx;                                                            /* blockDim-as-data (family ABI) */
+  if (clSetKernelArg(f->k, (cl_uint)f->nargs, 4, &ntid) != CL_SUCCESS) return CUDA_ERROR_INVALID_VALUE;
+  size_t gsz = (size_t)gx * bx, lsz = bx;
+  return clEnqueueNDRangeKernel(qof(st), f->k, 1, NULL, &gsz, &lsz, 0, NULL, NULL) == CL_SUCCESS
+             ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED;
+}
+
+/* ---- streams / events ------------------------------------------------------------------------------------------ */
+EXPORT CUresult cuStreamCreate(CUstream *s, unsigned flags) {
+  (void)flags; cl_int err;
+  cl_queue_properties props[] = {CL_QUEUE_PROPERTIES, CL_QUEUE_PROFILING_ENABLE, 0};
+  struct CUstream_st *st = calloc(1, sizeof *st);
+  st->q = clCreateCommandQueueWithProperties(G.ctx, G.dev, props, &err);
+  if (err != CL_SUCCESS) { free(st); return CUDA_ERROR_UNKNOWN; }
+  *s = st; return CUDA_SUCCESS;
+}
+EXPORT CUresult cuStreamDestroy_v2(CUstream s) { if (s) { clFinish(s->q); clReleaseCommandQueue(s->q); free(s); } return CUDA_SUCCESS; }
+EXPORT CUresult cuStreamSynchronize(CUstream s) { return clFinish(qof(s)) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_LAUNCH_FAILED; }
+EXPORT CUresult cuEventCreate(CUevent *e, unsigned flags) { (void)flags; *e = calloc(1, sizeof(struct CUevent_st)); return CUDA_SUCCESS; }
+EXPORT CUresult cuEventDestroy_v2(CUevent e) { if (e) { if (e->e) clReleaseEvent(e->e); free(e); } return CUDA_SUCCESS; }
+EXPORT CUresult cuEventRecord(CUevent e, CUstream s) {
+  if (e->e) { clReleaseEvent(e->e); e->e = NULL; }
+  return clEnqueueMarkerWithWaitList(qof(s), 0, NULL, &e->e) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE;
+}
+EXPORT CUresult cuEventSynchronize(CUevent e) { return clWaitForEvents(1, &e->e) == CL_SUCCESS ? CUDA_SUCCESS : CUDA_ERROR_INVALID_VALUE; }
+EXPORT CUresult cuEventElapsedTime(float *ms, CUevent a, CUevent b) {
+  cl_ulong ta = 0, tb = 0;
+  if (clGetEventProfilingInfo(a->e, CL_PROFILING_COMMAND_END, sizeof ta, &ta, NULL) != CL_SUCCESS ||
+      clGetEventProfilingInfo(b->e, CL_PROFILING_COMMAND_END, sizeof tb, &tb, NULL) != CL_SUCCESS)
+    return CUDA_ERROR_NOT_READY;
+  *ms = (float)((double)(tb - ta) / 1e6); return CUDA_SUCCESS;
+}
+/* CUDA 13's <cuda.h> maps cuEventElapsedTime to the _v2 symbol */
+EXPORT CUresult cuEventElapsedTime_v2(float *ms, CUevent a, CUevent b) { return cuEventElapsedTime(ms, a, b); }
+
+/* ---- errors ------------------------------------------------------------------------------------------------- */
+static const char *ename(CUresult r) {
+  switch (r) {
+    case CUDA_SUCCESS: return "CUDA_SUCCESS";
+    case CUDA_ERROR_INVALID_VALUE: return "CUDA_ERROR_INVALID_VALUE";
+    case CUDA_ERROR_OUT_OF_MEMORY: return "CUDA_ERROR_OUT_OF_MEMORY";
+    case CUDA_ERROR_NOT_INITIALIZED: return "CUDA_ERROR_NOT_INITIALIZED";
+    case CUDA_ERROR_NO_DEVICE: return "CUDA_ERROR_NO_DEVICE";
+    case CUDA_ERROR_INVALID_IMAGE: return "CUDA_ERROR_INVALID_IMAGE";
+    case CUDA_ERROR_NOT_FOUND: return "CUDA_ERROR_NOT_FOUND";
+    case CUDA_ERROR_LAUNCH_FAILED: return "CUDA_ERROR_LAUNCH_FAILED";
+    case CUDA_ERROR_NOT_SUPPORTED: return "CUDA_ERROR_NOT_SUPPORTED";
+    default: return "CUDA_ERROR_UNKNOWN";
+  }
+}
+EXPORT CUresult cuGetErrorName(CUresult r, const char **s) { *s = ename(r); return CUDA_SUCCESS; }
+EXPORT CUresult cuGetErrorString(CUresult r, const char **s) { *s = ename(r); return CUDA_SUCCESS; }

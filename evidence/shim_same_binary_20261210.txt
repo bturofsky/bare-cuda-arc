@@ -1,0 +1,25 @@
+# NVIDIA (real libcuda.so.1)
+device: Quadro RTX 8000
+  ok   vadd 1,000,003 elements over 3,907 blocks: exact
+  ok   stream launch + event timing: elapsed > 0
+       vadd on stream: 0.024 ms (events)
+  ok   scale 1,048,576 by 16,384 threads x 64 iterations (grid-stride, f32 arg): exact
+  ok   block_reduce 256 blocks: __shared__ tree == CPU replay of the same order, bitwise
+  ok   warp_sum __shfl_xor_sync butterfly over 128 warps == CPU replay, bitwise
+  ok   atomicAdd from 16,384 threads == 16384
+HASHES vadd=484a2c48328c1d9e scale=af2f623de74a4372 reduce=d6bf3cfbecf288fe warp=d20b8a4cb6144603 count=5bb306a1c0a1dbf3
+SHIM SUITE: PASS (0 failures)
+# INTEL (libcuda_arc as libcuda.so.1, same binary, Intel CPU OpenCL runtime)
+libcuda_arc: module 518dba525eef679c has no AOT SPIR-V (no run-time translation by design)
+device: AMD Ryzen Threadripper PRO 9965WX 24-Cores      (Bare CUDA Arc)
+  ok   vadd 1,000,003 elements over 3,907 blocks: exact
+  ok   stream launch + event timing: elapsed > 0
+       vadd on stream: 0.264 ms (events)
+  ok   scale 1,048,576 by 16,384 threads x 64 iterations (grid-stride, f32 arg): exact
+  ok   block_reduce 256 blocks: __shared__ tree == CPU replay of the same order, bitwise
+  ok   warp_sum __shfl_xor_sync butterfly over 128 warps == CPU replay, bitwise
+  ok   atomicAdd from 16,384 threads == 16384
+  ok   module without AOT SPIR-V -> CUDA_ERROR_NOT_SUPPORTED (no run-time translation)
+  ok   2-D grid -> CUDA_ERROR_NOT_SUPPORTED
+HASHES vadd=484a2c48328c1d9e scale=af2f623de74a4372 reduce=d6bf3cfbecf288fe warp=d20b8a4cb6144603 count=5bb306a1c0a1dbf3
+SHIM SUITE: PASS (0 failures)

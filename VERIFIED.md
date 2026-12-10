@@ -168,3 +168,25 @@ indented params — each handled by the translator). 512 x 512 x 512, seeded inp
 RTX 8000 vs Intel: **262,144 / 262,144 words bitwise identical** (sha256:16 `871f1d45daf23fbf`). The kernel itself
 runs on Intel — no vendor BLAS substitution — and is as accurate as cuBLAS. `cl_suites gemm` (128^3) checks every
 element vs float64 (max rel 2.9e-6). Records updated in `evidence/` (12 cases). Iris Xe GPU run pending.
+
+## 12. 2026-12-10 — libcuda_arc: the CUDA driver API on Intel; ONE binary, NVIDIA and Intel, identical outputs
+
+`shim/libcuda_arc.c` builds as `libcuda.so.1` (soname; `make shim`, -Werror clean, 36 driver-API exports incl. `_v2`
+symbols). `test/shim_suite.c` is an ordinary driver-API program compiled against NVIDIA's `<cuda.h>` (CUDA 13.0) and
+linked against `libcuda.so.1`. The **same executable** (sha256:16 `e48df3ca81b45728`) ran twice; only the loader path
+differed:
+
+| Output | Quadro RTX 8000 (NVIDIA libcuda) | Intel (libcuda_arc; Intel CPU OpenCL runtime) |
+|---|---|---|
+| vadd, 1,000,003 elements, 3,907 blocks | `484a2c48328c1d9e` | `484a2c48328c1d9e` |
+| scale, grid-stride, f32 argument | `af2f623de74a4372` | `af2f623de74a4372` |
+| block_reduce, `__shared__` + `__syncthreads` | `d6bf3cfbecf288fe` | `d6bf3cfbecf288fe` |
+| warp_sum, `__shfl_xor_sync` | `d20b8a4cb6144603` | `d20b8a4cb6144603` |
+| count, `atomicAdd` x 16,384 | `5bb306a1c0a1dbf3` | `5bb306a1c0a1dbf3` |
+
+Both runs: every check exact against a CPU replay of the same operation order; stream launch + `cuEventElapsedTime`
+> 0. Intel-only honesty checks: an image with no AOT SPIR-V -> `CUDA_ERROR_NOT_SUPPORTED` (kernels are never
+translated at run time); a 2-D grid -> `CUDA_ERROR_NOT_SUPPORTED`. Kernels: `cuda/shim_kernels.cu` (nvcc 13.0 -O3,
+sm_75), AOT via `scripts/build_shim_registry.sh` (registry keyed by sha256 of the exact module image). Device memory is
+OpenCL coarse-grain SVM, so CUdeviceptr values are real device addresses. Record: `evidence/shim_same_binary_20261210.txt`.
+The Iris Xe GPU run (`CUDA_ARC_DEVICE=gpu`, Windows build of the shim) is pending.

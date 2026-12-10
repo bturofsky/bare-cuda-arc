@@ -106,3 +106,8 @@ clean:
 
 $(BUILD):
 	mkdir -p $(BUILD)
+
+# libcuda_arc: the CUDA driver API over Intel OpenCL (Linux build; needs OpenCL 3.0 headers + ICD loader)
+shim: shim/libcuda_arc.c
+	@mkdir -p hw/shim/lib
+	$(CC) -O2 -Wall -Wextra -Werror -shared -fPIC -fvisibility=hidden -Wl,-soname,libcuda.so.1 -o hw/shim/lib/libcuda.so.1 shim/libcuda_arc.c -l:libOpenCL.so.1
