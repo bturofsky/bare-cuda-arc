@@ -71,3 +71,28 @@ censused (same proven decoder family as the Metal/ROCm siblings).
 
 **Reproduce:** `make doctor && make test` (hardware-free), `make aot-all`
 (all three profiles), `scripts/verify_arc.sh` (arms on the Arc host).
+
+## 8. 2026-12-10 — first execution: suite 1 on Intel's OpenCL runtime (CPU device), Iris Xe pending
+
+**Not the GPU hardware gate.** Functional pre-check on Intel's own OpenCL CPU runtime (`intel-opencl-rt`
+2026.2.1 + `intel-cmplr-lib-rt`, Intel EULA for Developer Tools — test-only on the compute host, never shipped),
+OpenCL 3.1, accepts SPIR-V 1.0-1.4, `cl_intel_subgroups`. Host: AMD Threadripper PRO 9965WX (bb23).
+Command: `python tools/cl_host.py run --device cpu --spv hw/iris-xe/vectorAdd.spv --prefix-spv hw/iris-xe/vectorAdd_prefix.spv`.
+
+| Launch / control | Result |
+|---|---|
+| PASS: N = 1,000,003 over 3,907 work-groups of 256, every element vs CPU truth | **0 mismatches** |
+| R1 one corrupted element (checker can fail) | exactly 1 mismatch |
+| R2 `_ntid_x` = 2 x work-group size | 499,968 mismatches |
+| R3 truncated SPIR-V | rejected (the runtime aborts the process; built in a child, exit -6) |
+| R4 same translator with ONLY `%tid.x` -> global id (the 98a1b0d bug, isolated) | **499,968 mismatches** |
+| A1 receipts | valid for every launch |
+
+Two translator defects found and fixed on the way (both invisible to the hardware-free lane):
+1. `%tid.x` lowered to `get_global_id` (double-counted the block offset on multi-block launches) -> now
+   `LocalInvocationId`.
+2. Work-item builtins declared 32-bit under `Physical64` (a `v3uint` BuiltIn) and imported as functions -> Intel's
+   compiler crashed ("Cannot emit physreg copy" / ISel). Now declared `size_t` (i64, narrowed to the 32-bit PTX
+   register) with OpenCL 2.0 module identity, so llvm-spirv emits real `BuiltIn LocalInvocationId/WorkgroupId`
+   (64-bit). A hand-written and a clang-produced kernel confirmed the runtime itself was sound.
+The Iris Xe GPU run (`--device gpu`) remains the hardware gate and is not claimed here.

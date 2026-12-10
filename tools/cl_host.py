@@ -19,7 +19,7 @@ Exit 0 only if the PASS launch matches on every element and every red control be
 import ctypes as C, hashlib, json, os, random, struct, sys, time
 
 CL_SUCCESS = 0
-CL_DEVICE_TYPE_GPU = 1 << 2
+CL_DEVICE_TYPE_CPU, CL_DEVICE_TYPE_GPU = 1 << 1, 1 << 2
 CL_DEVICE_NAME, CL_DEVICE_VENDOR, CL_DRIVER_VERSION, CL_DEVICE_VERSION = 0x102B, 0x102C, 0x102D, 0x102F
 CL_DEVICE_IL_VERSION, CL_DEVICE_MAX_COMPUTE_UNITS, CL_DEVICE_MAX_WORK_GROUP_SIZE = 0x105B, 0x1002, 0x1004
 CL_DEVICE_GLOBAL_MEM_SIZE, CL_DEVICE_MAX_MEM_ALLOC_SIZE, CL_DEVICE_EXTENSIONS = 0x101F, 0x1010, 0x1030
@@ -79,21 +79,21 @@ class CL:
         if rc != CL_SUCCESS:
             raise RuntimeError(f"{what} failed: OpenCL error {rc}")
 
-    def gpu(self):
+    def gpu(self, dtype=CL_DEVICE_TYPE_GPU):
         n = u32()
         self.check(self.clGetPlatformIDs(0, None, C.byref(n)), "clGetPlatformIDs(count)")
         plats = (vp * n.value)()
         self.check(self.clGetPlatformIDs(n.value, plats, None), "clGetPlatformIDs")
         for p in plats:
             nd = u32()
-            if self.clGetDeviceIDs(p, CL_DEVICE_TYPE_GPU, 0, None, C.byref(nd)) != CL_SUCCESS or nd.value == 0:
+            if self.clGetDeviceIDs(p, dtype, 0, None, C.byref(nd)) != CL_SUCCESS or nd.value == 0:
                 continue
             devs = (vp * nd.value)()
-            self.check(self.clGetDeviceIDs(p, CL_DEVICE_TYPE_GPU, nd.value, devs, None), "clGetDeviceIDs")
+            self.check(self.clGetDeviceIDs(p, dtype, nd.value, devs, None), "clGetDeviceIDs")
             for d in devs:
                 if "intel" in self.info_str(d, CL_DEVICE_VENDOR).lower():
                     return d
-        raise RuntimeError("no Intel GPU OpenCL device found")
+        raise RuntimeError("no Intel OpenCL device of the requested type found")
 
     def info_raw(self, d, param):
         n = sz()
@@ -212,9 +212,11 @@ def main(argv):
     ap.add_argument("--wg", type=int, default=256)
     ap.add_argument("--seed", type=int, default=20261210)
     ap.add_argument("--out", default=".")
+    ap.add_argument("--device", choices=["gpu", "cpu"], default="gpu",
+                    help="cpu = Intel's CPU OpenCL runtime (functional pre-check off the Iris Xe; NOT the hardware gate)")
     a = ap.parse_args(argv)
     cl = CL()
-    d = cl.gpu()
+    d = cl.gpu(CL_DEVICE_TYPE_CPU if a.device == "cpu" else CL_DEVICE_TYPE_GPU)
     res = {"probe": probe(cl, d), "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if a.cmd == "probe":
         print(json.dumps(res, indent=1)); return 0
@@ -243,9 +245,21 @@ def main(argv):
     got3, rec3 = R.vector_add(prog, A, B, a.n, a.wg, 2 * a.wg, sha); receipts.append(rec3)
     res["R2_wrong_ntid_x"] = {"mismatches": mismatches(got3, A, B)}
     R.cl.clReleaseProgram(prog)
-    # R3 truncated module must be rejected
-    _, rc3, log3 = R.build(spv[: len(spv) // 2])
-    res["R3_truncated_spv"] = {"rc": rc3, "log": log3[:300]}
+    # R3 truncated module must be rejected. Some runtimes abort the whole process on malformed IL instead of
+    # returning an error code, so build it in a child process: an error code OR a crash both count as "rejected".
+    import subprocess, tempfile
+    with tempfile.NamedTemporaryFile(suffix=".spv", delete=False) as tf:
+        tf.write(spv[: len(spv) // 2]); trunc = tf.name
+    child = ("import sys; sys.path.insert(0, %r); import cl_host as H; cl = H.CL(); "
+             "d = cl.gpu(%d); R = H.Runner(cl, d); p, rc, log = R.build(open(%r, 'rb').read()); print(rc)"
+             % (os.path.dirname(os.path.abspath(__file__)), CL_DEVICE_TYPE_CPU if a.device == "cpu" else CL_DEVICE_TYPE_GPU, trunc))
+    cp = subprocess.run([sys.executable, "-c", child], capture_output=True, text=True, timeout=300)
+    os.unlink(trunc)
+    out_rc = cp.stdout.strip().splitlines()[-1] if cp.stdout.strip() else ""
+    rc3 = int(out_rc) if out_rc.lstrip("-").isdigit() else None
+    res["R3_truncated_spv"] = {"rc": rc3 if rc3 is not None else f"process exit {cp.returncode}",
+                               "rejected": (rc3 not in (None, 0)) or (rc3 is None and cp.returncode != 0),
+                               "stderr_tail": cp.stderr[-200:]}
     # R4 pre-fix artifact on hardware
     if a.prefix_spv:
         pspv = open(a.prefix_spv, "rb").read(); psha = hashlib.sha256(pspv).hexdigest()
@@ -261,10 +275,12 @@ def main(argv):
             f.write(json.dumps(r) + "\n")
     res["receipts_valid"] = all(receipt_ok(r) for r in receipts) and len(receipts) >= 2
     ok = (res["pass_launch"]["mismatches"] == 0 and res["R1_corrupt_one"]["mismatches"] == 1
-          and res["R2_wrong_ntid_x"]["mismatches"] > 0 and res["R3_truncated_spv"]["rc"] != 0
+          and res["R2_wrong_ntid_x"]["mismatches"] > 0 and res["R3_truncated_spv"]["rejected"]
           and res["receipts_valid"]
           and ("R4_prefix_artifact" not in res or res["R4_prefix_artifact"].get("mismatches", 1) > 0))
-    res["verdict"] = "PASS — first CUDA kernel executed on Intel hardware, every element verified" if ok else "FAIL"
+    where = "Intel GPU hardware" if a.device == "gpu" else "Intel CPU OpenCL runtime (functional pre-check, not the GPU gate)"
+    res["device_type"] = a.device
+    res["verdict"] = f"PASS — CUDA kernel executed on {where}, every element verified" if ok else "FAIL"
     with open(os.path.join(a.out, "suite1_result.json"), "w") as f:
         json.dump(res, f, indent=1)
     print(json.dumps(res, indent=1))
