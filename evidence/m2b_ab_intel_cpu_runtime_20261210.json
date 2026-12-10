@@ -1,0 +1,24 @@
+{
+ "set": "m2b",
+ "backend": "opencl",
+ "device": "AMD Ryzen Threadripper PRO 9965WX 24-Cores",
+ "ptx_sha256": "9dc8cca687c11ed4dd9c94a5f9497f9f5bc7b6ad6c5c4475ed72f0f978aebab3",
+ "cases": {
+  "k_lut": [
+   {
+    "bytes": 800024,
+    "sha256": "7d4a67f831d3dfadffa0526a3190bbf24986e8bb3fc7088d9c0b4160c3236341"
+   }
+  ],
+  "k_trap": [
+   {
+    "bytes": 400012,
+    "sha256": "d5f5efd7dc93e73d69362f0e5fe9902c9c2c826144a8bf37277afab226627ec9"
+   }
+  ]
+ },
+ "abort": {
+  "k_trap": 0,
+  "k_trap_errorpath": 3
+ }
+}

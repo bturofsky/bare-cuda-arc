@@ -68,3 +68,8 @@ first); staged here honestly rather than faked.
 Progress 2026-12-10 (milestone 1, VERIFIED.md section 18): 9 -> 47 kernels translate; struct params + local memory +
 2-D + conversions verified bitwise vs the RTX 8000 on Intel's runtime. Next: printf/trap as a host-visible abort
 (not silent), dynamic `extern .shared`, ftz math, warp-level ops (`bar.warp.sync`, `prmt`, `dp4a`), then re-survey.
+Progress 2026-12-10 (milestone 2, VERIFIED.md sections 19-20): 47 -> 1,924 of 7,112 kernels (27%), 8 modules complete;
+dynamic + generic shared memory, module lookup tables, trap/printf as a host-visible abort, all bitwise vs the
+RTX 8000. Next (2c): exact .ftz float semantics (flush subnormal inputs/outputs), bar.warp.sync, vector mov packing
+(half2 {lo,hi}, named inline-asm regs), prmt, mul.wide.u16, dp4a, popc; then tensor cores (ldmatrix/mma).
+

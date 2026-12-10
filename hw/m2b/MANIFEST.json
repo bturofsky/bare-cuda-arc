@@ -1,0 +1,16 @@
+{
+ "target": "iris-xe",
+ "spirv_max": "1.5",
+ "source": "fixtures/m2b/m2b_kernels.ptx",
+ "ptx_sha256": "9dc8cca687c11ed4dd9c94a5f9497f9f5bc7b6ad6c5c4475ed72f0f978aebab3",
+ "files": {
+  "k_lut.spv": {
+   "bytes": 3324,
+   "sha256": "279a8ae31a82c06944a3c2c02ee9322986f4d208bfca06b195c5b8e5362ecb9f"
+  },
+  "k_trap.spv": {
+   "bytes": 1944,
+   "sha256": "ee67ceeee6935af27bafaaf38e81209cd4578bc93edce0e20fe0acc3a6f66863"
+  }
+ }
+}

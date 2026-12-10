@@ -392,3 +392,20 @@ previously committed SPIR-V artifact is again **byte-identical**. Also: inline-a
 shared or global at run time) — **2/2 outputs bitwise identical, Quadro RTX 8000 vs Intel OpenCL CPU runtime**.
 Red control: the other selector value (dynamic vs static block) changes the output hash. Regression: milestone-1
 A/B 7/7 identical, suites reduce/pool/gemm PASS. Iris Xe GPU run pending.
+
+## 20. 2026-12-10 — milestone 2b: module data, device trap/printf made host-visible; llama.cpp 27% translated
+
+Module-scope `.global` data referenced by a kernel (llama.cpp lookup tables `iq2xxs_grid`, `kvalues_iq4nl`, …,
+printf strings) becomes a program-scope `addrspace(1)` global with its exact initializer (scanned over the raw text;
+`.extern .shared` likewise, because both often follow `.extern .func vprintf`). Device `trap` and `vprintf` (every
+llama.cpp error path is `printf(...); __trap();`) use a hidden trailing `ptr addrspace(1) %__bca_abort` argument:
+`trap` sets bit 0 and ends the thread, `vprintf` sets bit 1 — **the printf TEXT is not reproduced** (documented
+limitation; never silent: the host sees the flag). Calls to anything other than `vprintf` are refused (exit 2).
+Multi-line `call.uni (...)` statements are joined. Every previously committed SPIR-V artifact is byte-identical.
+**Bitwise A/B** (`BCA_FIXTURE_SET=m2b`): k_lut (int[16] + u64[4] tables) and k_trap normal path — **2/2 identical,
+Quadro RTX 8000 vs Intel OpenCL CPU runtime**; k_trap driven into its error path on Intel reports `3`
+(trap + printf) to the host, the normal path `0`. Red control in the harness: renaming the callee -> refused.
+**llama.cpp b76b1337 ggml-cuda: 1,924 of 7,112 kernels translate (27%; was 47), 8 modules complete**
+(`evidence/ggml_cuda_survey_m2_20261210.json`). Next first-blockers: `.ftz` float ops (~2,700), `bar.warp.sync`
+(722), vector `mov {a,b}` packing incl. named inline-asm regs (~1,200), `prmt` (185), `mul.wide.u16`, `dp4a`,
+`popc`, then tensor-core `ldmatrix`/`mma`.

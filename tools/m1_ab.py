@@ -10,6 +10,7 @@ Same PTX (fixtures/m1/m1_kernels.ptx, nvcc 13.0 -O3 sm_75 from cuda/m1_kernels.c
 element-level diagnosis."""
 import argparse, ctypes as C, hashlib, json, os, random, struct, sys
 
+ABORT_KERNELS = {"k_trap"}   # kernels whose PTX has trap/vprintf -> translated with the hidden __bca_abort argument
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 SET = os.environ.get("BCA_FIXTURE_SET", "m1")
 PTX = os.path.join(ROOT, f"fixtures/{SET}/{SET}_kernels.ptx")
@@ -23,6 +24,12 @@ def f32s(n, seed, lo, hi):
 
 def cases():
     """(name, args, grid, block, dynamic_shared_bytes)"""
+    if SET == "m2b":
+        r = random.Random(9)
+        idx = struct.pack(f"<{N}i", *[r.randrange(1 << 20) for _ in range(N)])
+        g = ((N + 255) // 256, 1)
+        return [("k_lut", [("out", 8 * N), ("in", idx), ("i32", N)], g, (256, 1), 0),
+                ("k_trap", [("out", 4 * N), ("in", f32s(N, 6, -100, 100)), ("i32", N), ("i32", 0)], g, (256, 1), 0)]
     if SET == "m2":
         g = ((N + 255) // 256, 1)
         return [("k_dynsmem", [("out", 4 * g[0]), ("in", f32s(N, 4, -1, 1)), ("i32", N)], g, (256, 1), 256 * 4),
@@ -129,7 +136,13 @@ class Intel:
             i += 1
         nt = C.c_uint32(block[0]); cl.check(cl.clSetKernelArg(k, i, 4, C.byref(nt)), "_ntid_x")
         if dyn:   # hidden __bca_dynsmem: a __local block sized at launch (CUDA sharedMemBytes)
-            cl.check(cl.clSetKernelArg(k, i + 1, dyn, None), "__bca_dynsmem")
+            i += 1; cl.check(cl.clSetKernelArg(k, i, dyn, None), "__bca_dynsmem")
+        abort_m = None
+        if kernel in ABORT_KERNELS:   # hidden __bca_abort: bit 0 device trap, bit 1 device printf reached
+            i += 1
+            abort_m = cl.clCreateBuffer(R.ctx, 0x1 | H.CL_MEM_COPY_HOST_PTR, 4, C.create_string_buffer(4), C.byref(err))
+            cl.check(err.value, "abort buffer"); mems.append(abort_m)
+            h2 = C.c_void_p(abort_m); cl.check(cl.clSetKernelArg(k, i, C.sizeof(C.c_void_p), C.byref(h2)), "__bca_abort")
         sz = C.c_size_t
         gsz, lsz = (sz * 2)(grid[0] * block[0], grid[1] * block[1]), (sz * 2)(block[0], block[1])
         cl.check(cl.clEnqueueNDRangeKernel(R.q, k, 2, None, gsz, lsz, 0, None, None), "enqueue " + kernel)
@@ -138,6 +151,10 @@ class Intel:
         for m, nb in outs:
             buf = C.create_string_buffer(nb); cl.check(cl.clEnqueueReadBuffer(R.q, m, 1, 0, nb, buf, 0, None, None), "read")
             res.append(buf.raw)
+        self.last_abort = None
+        if abort_m is not None:
+            ab = C.create_string_buffer(4); cl.check(cl.clEnqueueReadBuffer(R.q, abort_m, 1, 0, 4, ab, 0, None, None), "read abort")
+            self.last_abort = struct.unpack("<I", ab.raw)[0]
         for m in mems:
             cl.clReleaseMemObject(m)
         cl.clReleaseKernel(k); cl.clReleaseProgram(prog)
@@ -152,6 +169,13 @@ def run(backend, device, out):
         bufs = B.run(name, args, grid, block, dyn)
         rec["cases"][name] = [{"bytes": len(b), "sha256": hashlib.sha256(b).hexdigest()} for b in bufs]
         raw[name] = bufs
+        if backend == "opencl" and getattr(B, "last_abort", None) is not None:
+            rec.setdefault("abort", {})[name] = B.last_abort
+            if name == "k_trap":    # Intel-only: drive the error path; the host must see trap (1) + printf (2)
+                a2 = list(args); a2[-1] = ("i32", 1)
+                B.run(name, a2, grid, block, dyn)
+                rec["abort"]["k_trap_errorpath"] = B.last_abort
+                print(f"  k_trap error path: abort flags = {B.last_abort} (want 3 = trap + printf)")
         print(f"  {name:9s} grid={grid} block={block} outputs=" + " ".join(h['sha256'][:16] for h in rec['cases'][name]))
     json.dump(rec, open(out, "w"), indent=1)
     with open(out + ".bin", "wb") as f:

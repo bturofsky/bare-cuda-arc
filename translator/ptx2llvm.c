@@ -90,6 +90,11 @@ typedef struct {
   int nshared, shared_bytes;
   /* dynamic shared memory: module-scope `.extern .shared .b8 NAME[]` (all alias one launch-sized block) */
   char dyn[8][128]; int ndyn, uses_dyn;
+  /* module-scope .global data referenced by this kernel (lookup tables, strings): program-scope globals */
+  struct { char name[128]; } gdata[64]; int ngdata;
+  sbuf gdefs;                     /* their LLVM definitions, emitted in the module header */
+  /* device trap / vprintf: hidden `ptr addrspace(1) %__bca_abort` (bit 0 trap, bit 1 printf reached) */
+  int uses_abort, after_vprintf;
 
   /* .local per-thread arrays (__local_depotN): one private alloca each; their addresses are carried as i64 */
   struct { char name[128]; int size, align; } locals[16];
@@ -272,6 +277,13 @@ static int get_val(ctx *c, const char *o, const char *want) {
       if (!strcmp(want, "i32")) { int r2 = c->tmp++; sb_put(&c->out, "  %%t%d = trunc i64 %%t%d to i32\n", r2, r); return r2; }
       snprintf(c->fail, sizeof(c->fail), "local symbol %s used as %s", o, want); return -1;
     }
+  for (int i = 0; i < c->ngdata; i++)
+    if (!strcmp(c->gdata[i].name, o)) {
+      if (!strcmp(want, "float")) { snprintf(c->fail, sizeof(c->fail), "global symbol %s used as f32", o); return -1; }
+      int r = c->tmp++;
+      sb_put(&c->out, "  %%t%d = ptrtoint ptr addrspace(1) @\"%s\" to %s\n", r, o, want);
+      return r;
+    }
   for (int i = 0; i < c->ndyn; i++)
     if (!strcmp(c->dyn[i], o)) {
       if (!strcmp(want, "float")) { snprintf(c->fail, sizeof(c->fail), "shared symbol %s used as f32", o); return -1; }
@@ -447,6 +459,13 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
     if (split_addr(o2, base, sizeof base, &poff)) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", o2); return 2; }
     int pi = -1;
     for (int i = 0; i < c->nparams; i++) if (!strcmp(base, c->params[i].name)) pi = i;
+    if (pi < 0 && c->after_vprintf) {          /* vprintf's return value: printf output is not reproduced -> 0 */
+      const char *ty0 = op_type(op);
+      if (!ty0) { snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op); return 2; }
+      int z = c->tmp++; sb_put(&c->out, "  %%t%d = add %s 0, 0\n", z, ty0);
+      CK(put_val(c, o1, ty0, z));
+      return 0;
+    }
     if (pi < 0) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", o2); return 2; }
     const char *sfx = strrchr(op, '.') + 1;
     const char *mt = mem_type(sfx);
@@ -742,6 +761,7 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
       char base[TOKLEN]; long long poff = 0; int pi = -1;
       if (split_addr(addr, base, sizeof base, &poff)) { snprintf(c->fail, sizeof(c->fail), "ld.param from %s", addr); return 2; }
       for (int k = 0; k < c->nparams; k++) if (!strcmp(base, c->params[k].name)) pi = k;
+      if (pi < 0 && !is_ld) return 0;   /* a call's argument slot: only vprintf calls are accepted (enforced at the call) */
       if (pi < 0 || !c->params[pi].byval || !is_ld) { snprintf(c->fail, sizeof(c->fail), "%s from %s", op, addr); return 2; }
       p = c->tmp++; pty = "ptr";
       sb_put(&c->out, "  %%t%d = getelementptr i8, ptr %%%s, i64 %lld\n", p, c->params[pi].name, poff);
@@ -917,6 +937,24 @@ static int exec_stmt(ctx *c, char tok[][TOKLEN], int ntok) {
     sb_put(&c->out, "  ret void\n");
     return 1;
   }
+  if (!strcmp(op, "trap")) {          /* CUDA __trap(): the launch fails. Here: flag bit 0 for the host, end the thread */
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = atomicrmw or ptr addrspace(1) %%__bca_abort, i32 1 syncscope(\"device\") monotonic, align 4\n", r);
+    sb_put(&c->out, "  ret void\n");
+    return 1;
+  }
+  if (!strncmp(op, "call", 4)) {
+    const char *callee = NULL;
+    for (int k = 1; k < ntok; k++) if (tok[k][0] != '(' && tok[k][0] != ')') { callee = tok[k]; break; }
+    if (!callee || strcmp(callee, "vprintf")) {
+      snprintf(c->fail, sizeof(c->fail), "call to %s unsupported (only vprintf)", callee ? callee : "?"); return 2;
+    }
+    /* device printf: its text is NOT reproduced; the host sees bit 1 ("printf reached") in the abort buffer */
+    int r = c->tmp++;
+    sb_put(&c->out, "  %%t%d = atomicrmw or ptr addrspace(1) %%__bca_abort, i32 2 syncscope(\"device\") monotonic, align 4\n", r);
+    c->after_vprintf = 1;
+    return 0;
+  }
 
   snprintf(c->fail, sizeof(c->fail), "unsupported PTX opcode: %s", op);
   return 2;
@@ -985,6 +1023,80 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     p = nl + 1;
   }
 
+  /* module-scope .global data (lookup tables like iq2xxs_grid, kvalues_iq4nl; printf strings): scanned over the raw
+     text because tables span very long lines. Only symbols referenced (whole word) by this kernel are defined. */
+  for (const char *g = ptx; (g = strstr(g, "\n.global ")) != NULL; g++) {
+    const char *gl = g + 1, *semi = strchr(gl, ';');
+    if (!semi) break;
+    int al = 1, w = 0; char nm[128] = ""; long cnt = -1;
+    const char *a2 = strstr(gl, ".align ");
+    if (a2 && a2 < semi) al = atoi(a2 + 7);
+    const char *bt = NULL;
+    for (const char *x = gl; x < semi; x++)
+      if (x[0] == '.' && (x[1] == 'b' || x[1] == 'u' || x[1] == 's' || x[1] == 'f') && isdigit((unsigned char)x[2])) { bt = x; break; }
+    if (!bt) continue;
+    w = atoi(bt + 2);
+    const char *np = bt + 2; while (isdigit((unsigned char)*np)) np++; while (*np == ' ' || *np == '\t') np++;
+    size_t nl3 = 0; while (np + nl3 < semi && (isalnum((unsigned char)np[nl3]) || np[nl3] == '_' || np[nl3] == '$')) nl3++;
+    if (!nl3 || nl3 >= sizeof nm) continue;
+    memcpy(nm, np, nl3); nm[nl3] = 0;
+    const char *after = np + nl3;
+    if (*after == '[') cnt = atol(after + 1);
+    int used = 0;
+    for (const char *f = brace; (f = strstr(f, nm)) && f < end; f++) {
+      char b0 = f[-1], a0 = f[nl3];
+      if (!(isalnum((unsigned char)a0) || a0 == '_' || a0 == '$') && !(isalnum((unsigned char)b0) || b0 == '_' || b0 == '$')) { used = 1; break; }
+    }
+    if (!used) continue;
+    if ((w != 8 && w != 16 && w != 32 && w != 64) || c.ngdata >= 64 || (cnt == 0)) {
+      snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .global form for %s", nm); return 2;
+    }
+    long n = cnt < 0 ? 1 : cnt;
+    snprintf(c.gdata[c.ngdata].name, 128, "%s", nm);
+    c.ngdata++;
+    const char *eq = strchr(after, '=');
+    if (!eq || eq > semi) {
+      sb_put(&c.gdefs, "@\"%s\" = internal addrspace(1) global [%ld x i%d] zeroinitializer, align %d\n", nm, n, w, al);
+      continue;
+    }
+    sb_put(&c.gdefs, "@\"%s\" = internal addrspace(1) global [%ld x i%d] [", nm, n, w);
+    const char *v = eq + 1; long k = 0;
+    while (v < semi && k < n) {
+      while (v < semi && (*v == ' ' || *v == '\t' || *v == '\n' || *v == '{' || *v == ',' || *v == '}')) v++;
+      if (v >= semi) break;
+      long long val;
+      if (v[0] == '0' && (v[1] == 'f' || v[1] == 'd') && isxdigit((unsigned char)v[2])) val = (long long)strtoull(v + 2, (char **)&v, 16);
+      else if (isdigit((unsigned char)*v) || *v == '-') val = strtoll(v, (char **)&v, 0);
+      else { snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .global initializer in %s", nm); return 2; }
+      if (w < 64) val &= (1LL << w) - 1;
+      sb_put(&c.gdefs, "%si%d %lld", k ? ", " : "", w, val);
+      k++;
+    }
+    for (; k < n; k++) sb_put(&c.gdefs, "%si%d 0", k ? ", " : "", w);   /* PTX: unlisted elements are zero */
+    sb_put(&c.gdefs, "], align %d\n", al);
+  }
+  /* dynamic shared memory: `.extern .shared .align A .b8 NAME[];` anywhere at module scope (often AFTER
+     `.extern .func vprintf`, so a scan bounded by the first .func would miss it) */
+  for (const char *g = ptx; (g = strstr(g, "\n.extern .shared ")) != NULL; g++) {
+    const char *tl0 = g + 1, *semi = strchr(tl0, ';');
+    if (!semi) break;
+    const char *b8 = strstr(tl0, ".b8"), *lb = strchr(tl0, '[');
+    if (!b8 || !lb || b8 > semi || lb > semi || lb[1] != ']' || c.ndyn >= 8) {
+      snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .extern .shared form near: %.80s", tl0); return 2;
+    }
+    const char *nm = b8 + 3; while (*nm == ' ' || *nm == '\t') nm++;
+    snprintf(c.dyn[c.ndyn], 128, "%.*s", (int)(lb - nm), nm);
+    size_t dl = strlen(c.dyn[c.ndyn]);
+    for (const char *f = brace; (f = strstr(f, c.dyn[c.ndyn])) && f < end; f++) {
+      char before = f[-1], after = f[dl];
+      if (!(isalnum((unsigned char)after) || after == '_' || after == '$') &&
+          !(isalnum((unsigned char)before) || before == '_' || before == '$')) { c.uses_dyn = 1; break; }
+    }
+    c.ndyn++;
+  }
+  for (const char *f = brace; (f = strstr(f, "trap;")) && f < end; f++) { c.uses_abort = 1; break; }
+  for (const char *f = brace; (f = strstr(f, "vprintf")) && f < end; f++) { c.uses_abort = 1; break; }
+
   /* __shared__ inventory: ".shared .align A .b8 NAME[SIZE];" in the body or at module scope */
   {
     const char *scopes[2][2] = { { ptx, NULL }, { brace, end } };
@@ -1002,21 +1114,6 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
           memcpy(line, q, len); line[len] = 0;
           char *t = line;
           while (*t == ' ' || *t == '\t') t++;
-          if (sc == 0 && !strncmp(t, ".extern .shared", 15)) {
-            const char *b8 = strstr(t, ".b8"), *lb = strchr(t, '[');
-            if (!b8 || !lb || lb[1] != ']' || c.ndyn >= 8) {
-              snprintf(err, err_cap, "ptx2llvm: honesty hard-fail: unsupported .extern .shared form: %s", t); return 2;
-            }
-            const char *nm = b8 + 3; while (*nm == ' ' || *nm == '\t') nm++;
-            snprintf(c.dyn[c.ndyn], 128, "%.*s", (int)(lb - nm), nm);
-            size_t dl = strlen(c.dyn[c.ndyn]);
-            for (const char *f = brace; (f = strstr(f, c.dyn[c.ndyn])) && f < end; f++) {
-              char before = f[-1], after = f[dl];
-              if (!(isalnum((unsigned char)after) || after == '_' || after == '$') &&
-                  !(isalnum((unsigned char)before) || before == '_' || before == '$')) { c.uses_dyn = 1; break; }
-            }
-            c.ndyn++;
-          }
           if (sc == 1 && !strncmp(t, ".local", 6)) {
             int lal = 0, lsz = 0; char lnm[128];
             if (sscanf(t, ".local .align %d .b8 %127[^[][%d]", &lal, lnm, &lsz) != 3 || lal <= 0 || lsz <= 0 || c.nlocals >= 16) {
@@ -1167,7 +1264,8 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *lt = c.params[i].is_ptr ? "ptr addrspace(1)" : c.params[i].lty;
     sb_put(&c.out, "%s%s %%%s", i ? ", " : "", lt, c.params[i].name);
   }
-  sb_put(&c.out, ", i32 %%_ntid_x%s)%s {\n", c.uses_dyn ? ", ptr addrspace(3) %__bca_dynsmem" : "", "@@KMD@@");
+  sb_put(&c.out, ", i32 %%_ntid_x%s%s)%s {\n", c.uses_dyn ? ", ptr addrspace(3) %__bca_dynsmem" : "",
+         c.uses_abort ? ", ptr addrspace(1) %__bca_abort" : "", "@@KMD@@");
   sb_put(&c.out, "entry:\n");
   for (int i = 0; i < c.nregs; i++)
     sb_put(&c.out, "  %%slot.%s = alloca %s, align 8\n", c.regs[i].name + 1, c.regs[i].ty);
@@ -1185,6 +1283,20 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     char line[LINE_MAX];
     if (len > 0 && len < LINE_MAX) {
       memcpy(line, q, len); line[len] = 0;
+      {                                     /* call.uni (retval0),\n vprintf,\n (\n param0,\n param1\n ); -> one line */
+        char *c0 = line; while (*c0 == ' ' || *c0 == '\t') c0++;
+        if (!strncmp(c0, "call", 4) && !strchr(c0, ';')) {
+          const char *qq = nl + 1;
+          while (qq < end) {
+            const char *nl2 = strchr(qq, '\n'); if (!nl2 || nl2 > end) nl2 = end;
+            size_t cur = strlen(line), add = (size_t)(nl2 - qq);
+            if (cur + add + 2 < sizeof line) { line[cur] = ' '; memcpy(line + cur + 1, qq, add); line[cur + 1 + add] = 0; }
+            nl = nl2;
+            if (memchr(qq, ';', add)) break;
+            qq = nl2 + 1;
+          }
+        }
+      }
       char *s = line;
       while (*s == ' ' || *s == '\t') s++;
       if (*s == '{') { s++; while (*s == ' ' || *s == '\t') s++; }        /* inline-asm scope: { stmt; } */
@@ -1296,6 +1408,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   }
   if (c.nshared)
     sb_put(&hdr, "@__bca_shared = internal addrspace(3) global [%d x i8] undef, align 16\n", c.shared_bytes);
+  if (c.gdefs.buf) { sb_put(&hdr, "%s", c.gdefs.buf); free(c.gdefs.buf); }
   sb_put(&hdr, "\n");
   /* splice: header + body (with the kernel metadata attachment filled in) */
   {

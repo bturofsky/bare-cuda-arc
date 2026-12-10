@@ -234,6 +234,20 @@ assert ".extern .shared" in ptx and "cvta.shared.u64" in ptx and m["ptx_sha256"]
 a = json.load(open("evidence/m2_ab_rtx8000_20261210.json")); b = json.load(open("evidence/m2_ab_intel_cpu_runtime_20261210.json"))
 assert "RTX 8000" in a["device"] and a["ptx_sha256"] == b["ptx_sha256"] == m["ptx_sha256"] and len(a["cases"]) == 2 and a["cases"] == b["cases"]
 PY
+PATH="$(dirname "$OPTB"):$PATH" bash scripts/build_m1.sh m2b k_lut k_trap >/dev/null 2>&1 && ok "nvcc m2b fixtures (module .global lookup tables, printf + __trap) translate and spirv-val clean" || bad "m2b fixture build"
+python3 - <<'PY' && ok "m2b: A/B 2/2 bitwise vs RTX 8000; trap path reports trap+printf (3) to the host, normal path 0; refused: calls other than vprintf" || bad "m2b artifacts/evidence"
+import hashlib, json, subprocess
+m = json.load(open("hw/m2b/MANIFEST.json")); ptx = open("fixtures/m2b/m2b_kernels.ptx").read()
+assert len(m["files"]) == 2 and all(hashlib.sha256(open("hw/m2b/" + f, "rb").read()).hexdigest() == v["sha256"] for f, v in m["files"].items())
+assert "\n.global .align 4 .b8 lut[64]" in ptx and "trap;" in ptx and "vprintf" in ptx
+a = json.load(open("evidence/m2b_ab_rtx8000_20261210.json")); b = json.load(open("evidence/m2b_ab_intel_cpu_runtime_20261210.json"))
+assert "RTX 8000" in a["device"] and a["cases"] == b["cases"] and len(a["cases"]) == 2
+assert b["abort"] == {"k_trap": 0, "k_trap_errorpath": 3}
+bad = ptx.replace("vprintf", "vprintfX").replace(".extern .func  (.param .b32 func_retval0) vprintfX", ".extern .func  (.param .b32 func_retval0) vprintf")
+open("build/m2b_badcall.ptx", "w").write(bad)
+r = subprocess.run(["./translator/ptx2llvm.bin", "build/m2b_badcall.ptx", "k_trap"], capture_output=True, text=True)
+assert r.returncode == 2 and "only vprintf" in r.stderr, r.stderr[-200:]
+PY
 python3 - <<'PY' && ok "Iris Xe GPU record: A/B 12/12 bitwise vs RTX 8000 at 971715e and de726db, 13/13 suites, suite 1 PASS with R3 control + R4 red (evidence/)" || bad "Iris Xe GPU evidence"
 import json
 ref = json.load(open("evidence/ab_rtx8000_20261210.json"))["cases"]
